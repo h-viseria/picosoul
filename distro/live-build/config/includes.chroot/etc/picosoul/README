@@ -1,7 +1,10 @@
-PicoSoul live system
+PicoSoul live image
 ===================
+
 Autologin user: picosoul
-Agent:          picosoul-agent  (/opt/picosoul)
-Models:         /var/lib/picosoul/models  (use USB persistence)
-Config overlay: /var/lib/picosoul/config.local.toml
-Admin mode:     same user + sudo (no separate login)
+Desktop:        IceWM + blue welcome wallpaper
+Agent:          auto-starts in a terminal (picosoul-agent)
+First-run:      browser / office / PDF prompts (no AI); portable USB or apt
+Models:         /var/lib/picosoul/models  (prompted; not downloaded by default)
+Portable dir:   Ventoy PicoSoul/portable/ or /var/lib/picosoul/portable/
+Config overlay: /opt/picosoul/config/config.local.toml
