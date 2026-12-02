@@ -6,6 +6,11 @@ set -e
 # security.debian.org/debian-security (NOT bookworm/updates).
 # Ubuntu's ancient live-build gets this wrong — CI installs Debian live-build.
 # Firmware packages are listed in package-lists; disable auto firmware pull.
+#
+# Do NOT set live-media-timeout=N with N>=60. live-boot's find loop only
+# runs i=0..59 and skips scanning while i < LIVE_MEDIA_TIMEOUT, so timeout=60
+# never searches and always panics with "Unable to find a medium...".
+# Do NOT put comments between continued lb config lines (breaks the command).
 lb config noauto \
   --mode debian \
   --distribution bookworm \
@@ -23,9 +28,6 @@ lb config noauto \
   --binary-images iso-hybrid \
   --bootloaders "syslinux grub-efi" \
   --debian-installer none \
-  # NOTE: do NOT set live-media-timeout=N with N>=60. live-boot's find loop only
-  # runs i=0..59 and skips scanning while i < LIVE_MEDIA_TIMEOUT, so timeout=60
-  # never searches and always panics with "Unable to find a medium...".
   --bootappend-live "boot=live components quiet splash username=picosoul hostname=picosoul ignore_uuid" \
   --bootappend-live-failsafe "boot=live components username=picosoul hostname=picosoul noeject nomodeset vga=normal ignore_uuid" \
   --iso-application "PicoSoul" \
