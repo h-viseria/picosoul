@@ -43,6 +43,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Re-download the configured local GGUF even if present",
     )
+    p.add_argument(
+        "--first-run",
+        action="store_true",
+        help="Re-run first-run app setup prompts (browser/office/PDF)",
+    )
+    p.add_argument(
+        "--skip-first-run",
+        action="store_true",
+        help="Skip first-run app setup prompts",
+    )
     return p.parse_args(argv)
 
 
@@ -68,6 +78,16 @@ def main(argv: list[str] | None = None) -> int:
     print(f"platform catalog: {host.value}")
     print(f"llm.provider: {cfg.llm.provider}")
 
+    # Deterministic first-run apps (browser/office) — before any LLM/model work
+    if not args.skip_first_run and args.once is None:
+        from osagent.first_run import run_first_run_setup
+
+        run_first_run_setup(
+            host=host,
+            fr=cfg.first_run,
+            force=bool(args.first_run),
+        )
+
     # --once with a deterministic intent: run the tool without starting an LLM
     # (useful for WSL smoke tests before llama-server is wired)
     if args.once is not None:
@@ -90,14 +110,33 @@ def main(argv: list[str] | None = None) -> int:
             force_download=args.force_download_model,
             auto_yes=args.download_model or args.force_download_model,
         )
-        if not ok:
+        # Keep the session open on live/desktop: ask again instead of exiting
+        # after a declined download (default is No).
+        while not ok:
             print(
-                "Cannot start local provider without a model. "
-                "Re-run and accept the download, use --download-model, "
-                "or set llm.provider = \"api\".",
+                "No local model yet — chat needs a GGUF (or set llm.provider = \"api\").",
                 file=sys.stderr,
             )
-            return 1
+            if args.download_model or args.force_download_model or not sys.stdin.isatty():
+                print(
+                    "Cannot start local provider without a model. "
+                    "Use --download-model or accept the download prompt.",
+                    file=sys.stderr,
+                )
+                return 1
+            try:
+                again = input(
+                    "Download the recommended model now? [y/N] (q=quit): "
+                ).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return 1
+            if again in {"q", "quit"}:
+                return 1
+            if again in {"y", "yes"}:
+                ok = ensure_local_model(cfg, auto_yes=True)
+            else:
+                print("OK — answer y when you want to download, or q to quit.")
 
     provider: Any
     try:
