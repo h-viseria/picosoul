@@ -2,7 +2,8 @@
 
 **Goal:** plug-and-play USB (live + persistence), single user, autologin, no disk installer.  
 **Base:** Debian 12 Bookworm · IceWM · NetworkManager · BlueZ · OS Agent (local LLM default).  
-**Not in ISO:** GGUF models, Craft/LibreOffice/Firefox (first-run / later).
+**Branding:** Boot menu says **PicoSoul** (not Debian Live); blue welcome wallpaper; agent autostarts and **asks** before any GGUF download.  
+**Not in ISO:** GGUF models, Firefox, LibreOffice (first-run prompts; optional Ventoy `PicoSoul/portable/` AppImages — see [PORTABLE_APPS.md](PORTABLE_APPS.md)).
 
 ## Prerequisites (local)
 
@@ -94,27 +95,63 @@ This image is a Debian **iso-hybrid** (BIOS Syslinux + UEFI GRUB).
 3. When prompted, choose **DD Image mode** (not ISO mode)  
 4. Firmware: disable **Secure Boot** (and Fast Boot if present)  
 5. Boot the USB entry named like `UEFI: …` if the laptop is UEFI  
-6. If the screen stays black / GPU errors: at the boot menu pick **failsafe** / **nomodeset** (live-build failsafe entry)
+6. Prefer **PicoSoul** / **PicoSoul (safe graphics)** at the boot menu.
+   If an older ISO still has `live-media-timeout=60` on the kernel line, **delete**
+   that token before boot (it prevents live-boot from finding the USB).
 
-### Ventoy
+### Ventoy (this is your current failure mode)
 
-- Use **normal boot only** — never **Boot via memdisk** (that yields `Unable to find a medium containing a live file system`)
-- Prefer UEFI boot of Ventoy
-- If graphics fail, edit the kernel line once and add `nomodeset`
+What you saw is normal:
+
+1. Ventoy list → pick `picosoul-amd64.iso`
+2. **Debian** menu → `Live` / `Live (failsafe)`  ← ISO’s own menu
+3. Choosing **Live** without `findiso=` → `Unable to find a medium…`
+
+Ventoy only opens the ISO; Debian still has to locate that `.iso` file on the
+Ventoy data partition. You must add **`findiso=`** on the Debian menu line.
+
+**Do this on the Debian Live / Failsafe screen:**
+
+| Firmware | How to edit | What to append (space before it) |
+|----------|-------------|----------------------------------|
+| BIOS (Syslinux blue/grey menu) | Highlight **Live** → press **Tab** | `findiso=/picosoul-amd64.iso` → **Enter** |
+| UEFI (GRUB menu) | Highlight **Live** → press **e** → go to the `linux` line | add `findiso=/picosoul-amd64.iso` → boot with **Ctrl+X** or **F10** |
+
+- Path is on the **Ventoy stick**, not inside the ISO.
+- If the file is in a folder, use that path, e.g. `findiso=/ISOs/picosoul-amd64.iso`.
+- Never use Ventoy **memdisk** for this image.
+- If the desktop never appears after a successful find, try **Live (failsafe)** + `findiso=…` (adds `nomodeset`).
+
+Optional: put `ventoy/ventoy.json` on the stick to inject the same parameter
+automatically (plugin syntax depends on Ventoy version; editing with Tab/`e` is
+enough to confirm the image works).
 
 ### Persistence
 
-Default ISO no longer forces `persistence` on the cmdline (it confused Ventoy / empty sticks). Add persistence later with a labeled volume when needed.
+Default ISO does not force `persistence` on the cmdline. Add it later with a
+labeled volume when needed.
 
 ### If you land in `(initramfs)`
 
+Run and note the output:
+
 ```
-ls /dev/sd*
+ls /dev/sd* /dev/nvme* 2>/dev/null
 blkid
-mkdir /tmp/m && mount /dev/sdX1 /tmp/m && ls /tmp/m/live
+cat /boot.log | tail -50
 ```
 
-You want to see `filesystem.squashfs`. If the file is missing, the USB write is wrong (rewrite with Rufus **DD**). If it is present but live-boot still fails, reboot and add `live-media=removable-usb`.
+Then try mounting candidates:
+
+```
+mkdir /tmp/m
+mount /dev/sdb1 /tmp/m 2>/dev/null; ls /tmp/m /tmp/m/live 2>/dev/null
+ls /tmp/m/*.iso 2>/dev/null
+```
+
+- No `/dev/sd*` at all → initramfs missing USB drivers (needs rebuilt ISO with USB modules).
+- Ventoy stick shows a big FAT/exFAT + `.iso` file → add `findiso=/your.iso` and reboot.
+- Rufus DD stick should show `live/filesystem.squashfs` on the ISO9660 volume; if missing, rewrite with **DD Image mode**.
 
 ## Size target
 
