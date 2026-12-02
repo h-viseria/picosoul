@@ -1,4 +1,6 @@
-desktop-image: "../splash.png"
+# Prefer same-dir splash.png (UEFI/BIOS both copy live-theme as a unit).
+# Parent ../splash.png kept as fallback name in grub-{pc,efi}/.
+desktop-image: "splash.png"
 title-color: "#ffffff"
 title-font: "DejaVu Sans Bold 16"
 title-text: "PicoSoul"
