@@ -1,0 +1,86 @@
+#!/bin/sh
+# Create a Debian live "persistence" partition on free USB space.
+# Usage (from the live session or another Linux):
+#   sudo picosoul-make-persistence /dev/sdX
+#   sudo reboot
+#
+# After reboot with "persistence" on the kernel cmdline (default in PicoSoul),
+# /home, apt installs, Wi‑Fi configs, and /var/lib/picosoul survive.
+set -eu
+
+DISK="${1:-}"
+if [ -z "$DISK" ] || [ ! -b "$DISK" ]; then
+  echo "Usage: sudo $0 /dev/sdX   (whole disk that holds the live ISO)"
+  echo "Example: lsblk ; sudo $0 /dev/sdb"
+  exit 1
+fi
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Run as root (sudo)."
+  exit 1
+fi
+
+case "$DISK" in
+  *[0-9]) echo "Pass the whole disk (e.g. /dev/sdb), not a partition."; exit 1 ;;
+esac
+
+echo "Disk layout before:"
+lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK" || true
+
+# Prefer parted free space → new partition
+if ! command -v parted >/dev/null 2>&1; then
+  echo "Need parted. Install: sudo apt-get install -y parted"
+  exit 1
+fi
+
+# Create partition in remaining free space (ext4, label persistence)
+parted -s "$DISK" ---pretend-input-tty <<EOF || true
+unit MiB
+print free
+EOF
+
+FREE_LINE="$(parted -s "$DISK" unit MiB print free | awk '/Free Space/ {line=$0} END{print line}')"
+if [ -z "$FREE_LINE" ]; then
+  echo "No free space reported on $DISK. Shrink/repartition first, or use a larger stick."
+  exit 1
+fi
+
+START="$(echo "$FREE_LINE" | awk '{gsub(/MiB/,"",$1); print $1}')"
+END="$(echo "$FREE_LINE" | awk '{gsub(/MiB/,"",$2); print $2}')"
+# Skip tiny scraps (< 256 MiB)
+awk "BEGIN{exit !(($END - $START) >= 256)}" || {
+  echo "Free space too small (${START}–${END} MiB). Need ≥256 MiB."
+  exit 1
+}
+
+echo "Creating persistence partition ${START}MiB–${END}MiB on $DISK …"
+parted -s "$DISK" mkpart primary ext4 "${START}MiB" "${END}MiB"
+partprobe "$DISK" 2>/dev/null || true
+sleep 2
+
+# Newest partition on this disk
+PART="$(lsblk -lnpo NAME,TYPE "$DISK" | awk '$2=="part"{print $1}' | tail -1)"
+if [ -z "$PART" ] || [ ! -b "$PART" ]; then
+  echo "Could not find new partition on $DISK"
+  exit 1
+fi
+
+echo "Formatting $PART (LABEL=persistence) …"
+mkfs.ext4 -F -L persistence "$PART"
+
+MNT="$(mktemp -d)"
+mount "$PART" "$MNT"
+# Full overlay — keeps apt, home, NM wifi, agent state
+printf '%s\n' '/ union' >"$MNT/persistence.conf"
+sync
+umount "$MNT"
+rmdir "$MNT"
+
+echo ""
+echo "OK: persistence partition ready on $PART"
+echo "Reboot. PicoSoul boots with 'persistence' and will keep:"
+echo "  • Wi‑Fi connections"
+echo "  • Firefox/apt installs"
+echo "  • first-run state + downloaded models/portables under /var/lib/picosoul"
+echo ""
+lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK"
