@@ -43,10 +43,29 @@ cat >/usr/local/bin/picosoul-agent <<'EOF'
 #!/bin/sh
 export PYTHONPATH=/opt/picosoul/src${PYTHONPATH:+:$PYTHONPATH}
 export PICOSOUL_ROOT=/opt/picosoul
+# Prefer live persistence paths (survive reboot when persistence partition exists)
+export PICOSOUL_STATE_DIR="${PICOSOUL_STATE_DIR:-/var/lib/picosoul}"
+export PICOSOUL_PORTABLE_DIR="${PICOSOUL_PORTABLE_DIR:-/var/lib/picosoul/portable}"
 export OSAGENT_MODELS_DIR="${OSAGENT_MODELS_DIR:-/var/lib/picosoul/models}"
 # Portable AppImage/tarball symlinks land here
 export PATH="${HOME}/.local/bin:${PATH}"
-mkdir -p "$OSAGENT_MODELS_DIR" /var/lib/picosoul/portable 2>/dev/null || true
+mkdir -p "$OSAGENT_MODELS_DIR" "$PICOSOUL_PORTABLE_DIR" "$PICOSOUL_STATE_DIR" 2>/dev/null || true
+# Hint when persistence is missing (changes would vanish on reboot)
+if ! grep -qw persistence /proc/cmdline 2>/dev/null; then
+  : # cmdline always has persistence on current ISO; partition may still be missing
+fi
+if [ ! -e /run/live/persistence ] && [ ! -d /lib/live/mount/persistence ]; then
+  # live-boot mounts persistence under /run/live/persistence when active
+  if [ ! -f /var/lib/picosoul/.persistence_ok ]; then
+    echo ""
+    echo "  Note: no live persistence mount detected."
+    echo "  Wi‑Fi, apt apps, and first-run state will reset on reboot"
+    echo "  until you create a persistence partition:"
+    echo "    lsblk ; sudo picosoul-make-persistence /dev/sdX"
+    echo ""
+  fi
+fi
+# Mark when /var/lib/picosoul is on a real persistent volume (not tmpfs overlay alone)
 cd /opt/picosoul 2>/dev/null || true
 echo ""
 echo "  PicoSoul"
@@ -56,6 +75,8 @@ exec /opt/picosoul/venv/bin/python -m osagent "$@"
 EOF
 chmod +x /usr/local/bin/picosoul-agent
 chmod +x /usr/local/bin/picosoul-wifi-unblock 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-make-persistence 2>/dev/null || true
+
 # Unblock radios at boot (before desktop)
 mkdir -p /etc/systemd/system/multi-user.target.wants
 cat >/etc/systemd/system/picosoul-wifi-unblock.service <<'EOF'
