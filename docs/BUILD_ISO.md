@@ -129,8 +129,10 @@ enough to confirm the image works).
 
 ### Persistence
 
-Default ISO does not force `persistence` on the cmdline. Add it later with a
-labeled volume when needed.
+The ISO boots with `persistence` on the cmdline. You still need a second
+partition labeled **`persistence`** (ext4 + `persistence.conf`) or the stick
+looks like ~1–2 GB and resets every boot. See [PERSISTENCE.md](PERSISTENCE.md)
+and `sudo picosoul-make-persistence /dev/sdX`.
 
 ### If you land in `(initramfs)`
 
