@@ -49,9 +49,11 @@ firmware-atheros
 wireless-regdb
 
 
-# agent runtime
+# agent runtime + AppImage support (portable Firefox/LibreOffice on USB)
 python3
 python3-venv
 python3-pip
 xz-utils
 tar
+fuse3
+libfuse2
