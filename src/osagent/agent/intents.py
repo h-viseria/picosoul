@@ -37,7 +37,7 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
 
     # --- Linux sysadmin shortcuts (WSL / Debian / antiX) ---
     if linux:
-        linux_hit = _match_linux_sysadmin(lower)
+        linux_hit = _match_linux_sysadmin(lower, raw=raw)
         if linux_hit:
             return linux_hit
 
@@ -616,8 +616,42 @@ def looks_like_action_without_tool(text: str) -> bool:
     return bool(_ACTION_TALK.search(text))
 
 
-def _match_linux_sysadmin(lower: str) -> IntentMatch | None:
+def _match_linux_sysadmin(lower: str, *, raw: str = "") -> IntentMatch | None:
     """Deterministic Linux admin phrases (packages, services, memory, network)."""
+    # Wi‑Fi connect first (preserve SSID case from raw text)
+    m = re.search(
+        r"\b(?:connect(?:\s+to)?|join)\s+(?:the\s+)?(?:wifi|wi[\s-]?fi|wireless)"
+        r"(?:\s+network)?\s+(?:called\s+|named\s+)?[\"']?(?P<ssid>[^\"']+?)[\"']?"
+        r"(?:\s+(?:with\s+)?(?:password|pass|pwd)\s+[\"']?(?P<pw>[^\"']+)[\"']?)?\s*$",
+        lower,
+    )
+    if m:
+        # Map span back onto original text for case-correct SSID
+        ssid = m.group("ssid").strip(" .")
+        pw = (m.group("pw") or "").strip()
+        if raw:
+            rm = re.search(
+                r"\b(?:connect(?:\s+to)?|join)\s+(?:the\s+)?(?:wifi|wi[\s-]?fi|wireless)"
+                r"(?:\s+network)?\s+(?:called\s+|named\s+)?[\"']?(?P<ssid>[^\"']+?)[\"']?"
+                r"(?:\s+(?:with\s+)?(?:password|pass|pwd)\s+[\"']?(?P<pw>[^\"']+)[\"']?)?\s*$",
+                raw,
+                flags=re.I,
+            )
+            if rm:
+                ssid = rm.group("ssid").strip(" .")
+                if rm.group("pw"):
+                    pw = rm.group("pw").strip()
+        args: dict = {"ssid": ssid}
+        if pw:
+            args["password"] = pw
+        return IntentMatch("linux.network.wifi_connect", args, f"wifi connect {ssid}")
+
+    if re.search(
+        r"\b(list\s+wifi|wifi\s+networks|scan\s+wifi|available\s+wifi|wireless\s+networks)\b",
+        lower,
+    ):
+        return IntentMatch("linux.network.wifi_list", {}, "list wifi")
+
     # Catalog phrase map (firewall, mounts, docker, health, …)
     try:
         from osagent.tools.catalog.loader import linux_catalog_phrase_intents
