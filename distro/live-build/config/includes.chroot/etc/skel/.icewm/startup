@@ -1,6 +1,10 @@
 #!/bin/sh
 # PicoSoul session startup — welcome desktop + agent terminal
 sleep 1
+# Unblock Wi‑Fi radios (laptop switch / rfkill / USB adapters)
+if command -v picosoul-wifi-unblock >/dev/null 2>&1; then
+  picosoul-wifi-unblock &
+fi
 # Ensure wallpaper (some IceWM builds ignore preferences until set)
 if command -v icewmbg >/dev/null 2>&1; then
   icewmbg --center /usr/share/picosoul/wallpaper.png &
