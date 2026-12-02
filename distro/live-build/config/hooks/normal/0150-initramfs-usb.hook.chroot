@@ -1,0 +1,31 @@
+#!/bin/sh
+# Ensure initramfs can see USB sticks / NVMe / ISO9660 so live-boot can
+# locate /live/filesystem.squashfs (fixes "Unable to find a medium...").
+set -e
+
+mkdir -p /etc/initramfs-tools/conf.d
+# "most" pulls host-controller drivers; "dep" often misses USB3/xhci on laptops
+cat > /etc/initramfs-tools/conf.d/picosoul-modules <<'EOF'
+MODULES=most
+EOF
+
+# Explicit essentials (harmless if already pulled by MODULES=most)
+touch /etc/initramfs-tools/modules
+# exfat/ntfs3: required for Ventoy findiso= (Ventoy data partition is
+# usually exFAT; without these modules findiso cannot open the .iso file).
+for mod in \
+  ahci sd_mod sr_mod usb_storage uas \
+  xhci_hcd xhci_pci ehci_hcd ehci_pci uhci_hcd ohci_hcd \
+  usbcore usb_common \
+  isofs udf squashfs overlay loop \
+  nls_cp437 nls_utf8 vfat fat ext4 crc32c \
+  exfat ntfs3 \
+  nvme nvme_core
+do
+  grep -qxF "$mod" /etc/initramfs-tools/modules 2>/dev/null || echo "$mod" >> /etc/initramfs-tools/modules
+done
+
+export DEBIAN_FRONTEND=noninteractive
+if command -v update-initramfs >/dev/null 2>&1; then
+  update-initramfs -u -k all || update-initramfs -u || true
+fi
