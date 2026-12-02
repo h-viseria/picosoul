@@ -23,8 +23,11 @@ lb config noauto \
   --binary-images iso-hybrid \
   --bootloaders "syslinux grub-efi" \
   --debian-installer none \
-  --bootappend-live "boot=live components quiet splash username=picosoul hostname=picosoul live-media-timeout=60" \
-  --bootappend-live-failsafe "boot=live components username=picosoul hostname=picosoul noeject noapic noapm nodma nomodeset nolocales noswap vga=normal live-media-timeout=60" \
+  # NOTE: do NOT set live-media-timeout=N with N>=60. live-boot's find loop only
+  # runs i=0..59 and skips scanning while i < LIVE_MEDIA_TIMEOUT, so timeout=60
+  # never searches and always panics with "Unable to find a medium...".
+  --bootappend-live "boot=live components quiet splash username=picosoul hostname=picosoul ignore_uuid" \
+  --bootappend-live-failsafe "boot=live components username=picosoul hostname=picosoul noeject nomodeset vga=normal ignore_uuid" \
   --iso-application "PicoSoul" \
   --iso-preparer "PicoSoul; https://github.com/h-viseria/picosoul" \
   --iso-publisher "PicoAI; https://picoai.org/picosoul/" \
