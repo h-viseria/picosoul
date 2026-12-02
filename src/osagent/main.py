@@ -84,6 +84,11 @@ def main(argv: list[str] | None = None) -> int:
         from osagent.platform_info import HostOS
 
         if host == HostOS.LINUX and not args.skip_first_run:
+            # Persistence first (may reboot); then Wi‑Fi + apps so they stick
+            from osagent.first_run import offer_persistence_setup
+
+            if offer_persistence_setup():
+                return 0
             ensure_network_interactive()
         if not args.skip_first_run:
             run_first_run_setup(
