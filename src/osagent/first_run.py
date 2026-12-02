@@ -11,12 +11,14 @@ completed/skipped items unless --first-run is passed.
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import shutil
 import stat
 import sys
-from dataclasses import dataclass, field
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -79,32 +81,31 @@ BUNDLES: tuple[BundleOffer, ...] = (
 )
 
 
+def _writable_dir(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".picosoul_write_test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
 def _state_path() -> Path:
-    env = os.environ.get("PICOSOUL_STATE_DIR") or os.environ.get("OSAGENT_MODELS_DIR")
+    """Prefer a user-writable location (live user cannot write /var/lib by default)."""
+    candidates: list[Path] = []
+    env = os.environ.get("PICOSOUL_STATE_DIR", "").strip()
     if env:
-        base = Path(env).resolve().parent if "models" in Path(env).name.lower() else Path(env)
-        # Prefer /var/lib/picosoul when models dir is under it
-        for candidate in (
-            Path("/var/lib/picosoul"),
-            Path(env).resolve().parent,
-            Path(env).resolve(),
-        ):
-            if candidate.as_posix().startswith("/var/lib/picosoul") or candidate.exists():
-                try:
-                    candidate.mkdir(parents=True, exist_ok=True)
-                    return candidate / STATE_NAME
-                except OSError:
-                    pass
-    live = Path("/var/lib/picosoul")
-    if live.exists() or os.environ.get("PICOSOUL_ROOT"):
-        try:
-            live.mkdir(parents=True, exist_ok=True)
-            return live / STATE_NAME
-        except OSError:
-            pass
-    cfg = config_dir()
-    cfg.mkdir(parents=True, exist_ok=True)
-    return cfg / STATE_NAME
+        candidates.append(Path(env))
+    candidates.append(Path.home() / ".config" / "picosoul")
+    candidates.append(Path("/var/lib/picosoul"))
+    candidates.append(config_dir())
+    for candidate in candidates:
+        if _writable_dir(candidate):
+            return candidate / STATE_NAME
+    # Last resort — may still fail; caller prints the error
+    return Path.home() / ".config" / "picosoul" / STATE_NAME
 
 
 def _load_state() -> dict[str, Any]:
@@ -287,15 +288,280 @@ def _apt_prefix() -> list[str]:
     return []
 
 
+def _network_ready() -> bool:
+    """DNS must resolve a public host before apt / downloads can work."""
+    for host in ("deb.debian.org", "dns.google", "1.1.1.1"):
+        code, _, _ = run_cmd(["getent", "hosts", host], timeout=8)
+        if code == 0:
+            return True
+    code2, _, _ = run_cmd(
+        ["curl", "-sI", "--max-time", "8", "https://deb.debian.org/"],
+        timeout=15,
+    )
+    return code2 == 0
+
+
+def _sysfs_rfkill_unblock() -> None:
+    """Unblock radios via sysfs when the rfkill binary is missing."""
+    base = Path("/sys/class/rfkill")
+    if not base.is_dir():
+        return
+    try:
+        for entry in base.iterdir():
+            soft = entry / "soft"
+            if soft.is_file():
+                try:
+                    soft.write_text("0\n", encoding="utf-8")
+                except OSError:
+                    # May need root
+                    run_cmd(
+                        ["sudo", "-n", "tee", str(soft)],
+                        timeout=5,
+                        input_text="0\n",
+                    )
+    except OSError:
+        pass
+
+
+def _wifi_prepare_radios() -> None:
+    """Unblock rfkill and turn Wi‑Fi radio on (laptop + USB adapters)."""
+    if which("rfkill"):
+        run_cmd(["rfkill", "unblock", "wifi"], timeout=10)
+        run_cmd(["rfkill", "unblock", "wlan"], timeout=10)
+        run_cmd(["rfkill", "unblock", "all"], timeout=10)
+    else:
+        _sysfs_rfkill_unblock()
+    if which("nmcli"):
+        run_cmd(["nmcli", "networking", "on"], timeout=10)
+        run_cmd(["nmcli", "radio", "wifi", "on"], timeout=10)
+        # Bring up wifi devices that exist but are down / unavailable
+        code, out, _ = run_cmd(
+            ["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"],
+            timeout=15,
+        )
+        for ln in (out or "").splitlines():
+            parts = ln.split(":")
+            if len(parts) < 3 or parts[1] != "wifi":
+                continue
+            dev, state = parts[0], parts[2]
+            run_cmd(["nmcli", "device", "set", dev, "managed", "yes"], timeout=10)
+            if state in {"unavailable", "unmanaged", "disconnected"}:
+                # Force a re-check after unblock (NM re-reads rfkill)
+                run_cmd(["nmcli", "device", "wifi", "rescan", "ifname", dev], timeout=20)
+                run_cmd(["ip", "link", "set", dev, "up"], timeout=10)
+
+
+def _wifi_devices() -> list[str]:
+    code, out, _ = run_cmd(
+        ["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"],
+        timeout=15,
+    )
+    devs: list[str] = []
+    for ln in (out or "").splitlines():
+        parts = ln.split(":")
+        if len(parts) >= 2 and parts[1] == "wifi":
+            devs.append(f"{parts[0]} ({parts[2] if len(parts) > 2 else '?'})")
+    return devs
+
+
+def _wifi_scan() -> list[dict[str, str]]:
+    """Return Wi‑Fi rows: ssid, signal, security, in_use."""
+    if not which("nmcli"):
+        return []
+    _wifi_prepare_radios()
+    run_cmd(["nmcli", "device", "wifi", "rescan"], timeout=20)
+    time.sleep(3)
+    code, out, _ = run_cmd(
+        ["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"],
+        timeout=30,
+    )
+    if code != 0:
+        return []
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for ln in (out or "").splitlines():
+        # nmcli -t uses : but SSID can contain \: escapes
+        parts: list[str] = []
+        buf = ""
+        escaped = False
+        for ch in ln:
+            if escaped:
+                buf += ch
+                escaped = False
+                continue
+            if ch == "\\":
+                escaped = True
+                continue
+            if ch == ":":
+                parts.append(buf)
+                buf = ""
+                continue
+            buf += ch
+        parts.append(buf)
+        if len(parts) < 4:
+            continue
+        in_use, ssid, signal, security = parts[0], parts[1], parts[2], parts[3]
+        if not ssid or ssid in seen:
+            continue
+        seen.add(ssid)
+        rows.append(
+            {
+                "ssid": ssid,
+                "signal": signal,
+                "security": security,
+                "in_use": in_use.strip() == "*",
+            }
+        )
+    rows.sort(
+        key=lambda r: int(r["signal"] or "0") if str(r["signal"]).isdigit() else 0,
+        reverse=True,
+    )
+    return rows[:25]
+
+
+def _wifi_connect(ssid: str, password: str | None) -> bool:
+    argv = ["nmcli", "device", "wifi", "connect", ssid]
+    if password:
+        argv.extend(["password", password])
+    # Prefer user session; fall back to sudo if needed
+    code, out, err = run_cmd(argv, timeout=60)
+    if code != 0 and which("sudo"):
+        code, out, err = run_cmd(["sudo", "-n", *argv], timeout=60)
+    if code != 0:
+        print(f"  Connect failed: {(err or out)[:400]}")
+        return False
+    print(f"  Connected to “{ssid}”. Waiting for DNS…")
+    for _ in range(10):
+        time.sleep(1)
+        if _network_ready():
+            print("  Network ready.")
+            return True
+    print("  Linked to Wi‑Fi, but DNS is still not ready — wait a moment and retry.")
+    return _network_ready()
+
+
+def ensure_network_interactive() -> bool:
+    """
+    If offline, offer to connect Wi‑Fi via nmcli (list → pick → password).
+    Returns True when network/DNS looks usable.
+    """
+    if _network_ready():
+        return True
+    if not which("nmcli"):
+        print("No network, and nmcli is not available (install NetworkManager).")
+        print("Tip: use the desktop network applet, or run: nmtui")
+        return False
+
+    print("")
+    print("━━ Network ━━")
+    print("No internet/DNS yet. Apps and the AI model need a connection.")
+    if not _ask_yn("Connect to Wi‑Fi now?"):
+        print("OK — connect later via the network icon, or: nmtui")
+        print("     then re-run setup with: picosoul-agent --first-run")
+        return False
+
+    print("  Scanning for networks…")
+    _wifi_prepare_radios()
+    time.sleep(2)
+    devs = _wifi_devices()
+    if devs:
+        print("  Wi‑Fi devices: " + ", ".join(devs))
+        if any("unavailable" in d for d in devs):
+            print("  Devices show unavailable — usually soft-block or missing firmware.")
+            print("  Diagnose:")
+            print("    for f in /sys/class/rfkill/*/soft; do echo 0 | sudo tee $f; done")
+            print("    nmcli radio wifi on ; nmcli device")
+            print("    dmesg | grep -iE 'firmware|wlan|80211' | tail -30")
+    else:
+        print("  No Wi‑Fi device visible to NetworkManager yet.")
+        print("  Run these and check output:")
+        print("    nmcli device ; cat /sys/class/rfkill/*/type /sys/class/rfkill/*/soft")
+        print("    lsusb ; lspci -nn | grep -i net")
+        print("    dmesg | grep -iE 'wlan|firmware|80211|usb' | tail -40")
+    rows = _wifi_scan()
+    if not rows:
+        print("  No Wi‑Fi networks found.")
+        print("  Try (no rfkill binary needed):")
+        print("    for f in /sys/class/rfkill/*/soft; do echo 0 | sudo tee $f; done")
+        print("    nmcli radio wifi on ; nmcli device wifi rescan")
+        print("  Or use: nmtui")
+        print("  USB adapter: unplug/replug; onboard: check Fn+wireless / airplane key.")
+        return False
+
+    print("  Available networks:")
+    for i, row in enumerate(rows, 1):
+        mark = "*" if row["in_use"] else " "
+        sec = row["security"] or "open"
+        print(f"   {i:2}{mark}  {row['ssid']:<32}  signal {row['signal']:>3}  {sec}")
+
+    if not sys.stdin.isatty():
+        return False
+    try:
+        choice = input("  Enter number (or SSID), empty to cancel: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    if not choice:
+        return False
+
+    ssid = ""
+    security = ""
+    if choice.isdigit():
+        idx = int(choice)
+        if 1 <= idx <= len(rows):
+            ssid = rows[idx - 1]["ssid"]
+            security = rows[idx - 1]["security"]
+    else:
+        ssid = choice
+        for row in rows:
+            if row["ssid"] == ssid:
+                security = row["security"]
+                break
+
+    if not ssid:
+        print("  Invalid choice.")
+        return False
+
+    password: str | None = None
+    needs_password = bool(security) and security not in {"--", ""}
+    if needs_password:
+        try:
+            password = getpass.getpass(f"  Password for “{ssid}”: ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+        if not password:
+            print("  Empty password — cancelled.")
+            return False
+
+    return _wifi_connect(ssid, password)
+
+
+def _hint_connect_network() -> None:
+    print("  No network/DNS yet (cannot resolve deb.debian.org).")
+    print("  Connect Wi‑Fi first, then re-run:  picosoul-agent --first-run")
+    if which("nmcli"):
+        print("  Tip: nmcli device wifi connect \"SSID\" password \"…\"")
+        print("       or use the NetworkManager applet / run: nmtui")
+    elif which("nmtui"):
+        print("  Tip: run  nmtui  to connect.")
+
+
 def _apt_install(packages: tuple[str, ...]) -> bool:
     if package_manager() != "apt":
         print("  apt not available on this system.")
+        return False
+    if not _network_ready():
+        _hint_connect_network()
         return False
     prefix = _apt_prefix()
     print("  Running apt-get update…")
     code, out, err = run_cmd([*prefix, "apt-get", "update"], timeout=300)
     if code != 0:
-        print(f"  apt-get update failed: {(err or out)[:500]}")
+        msg = (err or out)[:500]
+        print(f"  apt-get update failed: {msg}")
+        if "Temporary failure resolving" in msg or "could not resolve" in msg.lower():
+            _hint_connect_network()
         return False
     print(f"  Installing: {' '.join(packages)}")
     code, out, err = run_cmd(
@@ -303,7 +569,10 @@ def _apt_install(packages: tuple[str, ...]) -> bool:
         timeout=600,
     )
     if code != 0:
-        print(f"  apt install failed: {(err or out)[:800]}")
+        msg = (err or out)[:800]
+        print(f"  apt install failed: {msg}")
+        if "Temporary failure resolving" in msg:
+            _hint_connect_network()
         return False
     print("  Installed.")
     return True
@@ -340,6 +609,8 @@ def run_first_run_setup(
     print("")
     print("━━ PicoSoul first-run setup (no AI required) ━━")
     print("Optional apps — default is No. Portable USB bundles are preferred over apt.")
+    if not _network_ready():
+        print("Network/DNS not ready — apt installs will be skipped until you connect Wi‑Fi.")
     print("")
 
     for bundle in BUNDLES:
