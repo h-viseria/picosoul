@@ -1,10 +1,11 @@
 # Building the PicoSoul live ISO
 
 **Goal:** plug-and-play USB (live + persistence), single user, autologin, no disk installer.  
-**Base:** Debian 12 Bookworm · IceWM · NetworkManager · BlueZ · OS Agent (local LLM default).  
-**Branding:** GRUB title + entries say **PicoSoul** (not “Debian GNU/Linux 12…”); blue welcome wallpaper; agent autostarts and **asks** before any GGUF download.  
-**Network:** Connect Wi‑Fi before first-run apt installs (Firefox/LibreOffice). DNS errors mean offline, not a broken package.  
-**Not in ISO:** GGUF models, Firefox, LibreOffice (first-run prompts; optional Ventoy `PicoSoul/portable/` AppImages — see [PORTABLE_APPS.md](PORTABLE_APPS.md)).
+**Base:** Debian 12 Bookworm · IceWM · NetworkManager · BlueZ.  
+**Split:** thin ISO (boot + Wi‑Fi + bootstrap) + `picosoul-payload.squashfs` (agent). See [PAYLOAD.md](PAYLOAD.md).  
+**Branding:** GRUB title + entries say **PicoSoul**; blue welcome wallpaper; agent autostarts after payload mount.  
+**Network:** Connect Wi‑Fi so bootstrap can download the payload (first boot) and first-run can install apps.  
+**Not in ISO:** agent venv, GGUF models, Firefox, LibreOffice (payload / first-run / Ventoy portable — see [PORTABLE_APPS.md](PORTABLE_APPS.md)).
 
 ## Prerequisites (local)
 
@@ -40,17 +41,20 @@ On **Windows**, run the script from **WSL Ubuntu**, not PowerShell.
 From the repo root:
 
 ```bash
-chmod +x scripts/distro/build_iso.sh
-./scripts/distro/build_iso.sh
+chmod +x scripts/distro/build_payload.sh scripts/distro/build_iso.sh
+./scripts/distro/build_payload.sh   # agent squashfs (fast)
+./scripts/distro/build_iso.sh       # thin live ISO (slow)
 ```
 
 Outputs (gitignored):
 
 | Path | Contents |
 |------|----------|
-| `out/iso/picosoul-*.iso` | Hybrid live ISO (Rufus / dd) |
-| `out/iso/*.sha256` | Checksum |
-| `out/work/` | live-build working tree |
+| `out/iso/picosoul-payload.squashfs` | Agent payload |
+| `out/iso/picosoul-payload.manifest.json` | Version metadata |
+| `out/iso/picosoul-*.iso` | Thin hybrid live ISO (Rufus / dd) |
+| `out/iso/*.sha256` | Checksums |
+| `out/work/` | live-build / payload staging |
 | `out/cache/` | Optional package cache |
 
 Environment overrides:
@@ -67,12 +71,12 @@ PICOSOUL_CACHE=out/cache \
 Workflow: `.github/workflows/build-picosoul-iso.yml`
 
 - Trigger: `workflow_dispatch` or push tag `iso-*`
-- Runs `scripts/distro/build_iso.sh` on `ubuntu-latest`
-- Uploads a short-lived **Actions artifact** (`picosoul-iso`)
-- Always publishes/updates Release tag **`iso-latest`** with stable names:
-  - `picosoul-amd64.iso`
-  - `picosoul-amd64.iso.sha256`
-- Tag pushes `iso-*` also create a **versioned** Release
+- Always builds `scripts/distro/build_payload.sh`
+- Optionally builds ISO (`build_iso` input, default true; always on `iso-*` tags)
+- Publishes/updates Release tag **`iso-latest`**:
+  - `picosoul-payload.squashfs` (+ `.sha256`, `.manifest.json`)
+  - `picosoul-amd64.iso` (+ `.sha256`) when ISO was built
+- Payload-only runs do **not** delete the previous ISO on the release
 
 Repo: https://github.com/h-viseria/picosoul
 
@@ -81,9 +85,11 @@ Repo: https://github.com/h-viseria/picosoul
 ```text
 https://github.com/h-viseria/picosoul/releases/latest/download/picosoul-amd64.iso
 https://github.com/h-viseria/picosoul/releases/latest/download/picosoul-amd64.iso.sha256
+https://github.com/h-viseria/picosoul/releases/latest/download/picosoul-payload.squashfs
+https://github.com/h-viseria/picosoul/releases/latest/download/picosoul-payload.squashfs.sha256
 ```
 
-Paste that into `opensource/picosoul/index.html` (e.g. the Alpha CTA). Re-running the ISO workflow refreshes the same URLs.
+Paste the ISO URL into `opensource/picosoul/index.html` (e.g. the Alpha CTA). Re-running the workflow refreshes the same URLs (payload every time; ISO when built).
 
 ## USB boot (important)
 
@@ -158,4 +164,4 @@ ls /tmp/m/*.iso 2>/dev/null
 
 ## Size target
 
-Aim **~600–800 MB** ISO (agent + IceWM + drivers; **no** model). Model lands on USB persistence after first online launch.
+Aim a **smaller thin ISO** (desktop + Wi‑Fi firmware + bootstrap; **no** agent venv / model). Agent is `picosoul-payload.squashfs`. Model lands on USB persistence after first online launch.
