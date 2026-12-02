@@ -71,6 +71,13 @@ log "out:    $OUT"
 log "work:   $WORK"
 log "cache:  $CACHE"
 
+# Ensure splash.png / wallpaper.png exist under the names IceWM + GRUB expect
+if [[ -f "$ROOT/scripts/distro/_ensure_branding_pngs.py" ]]; then
+  python3 "$ROOT/scripts/distro/_ensure_branding_pngs.py" \
+    || python "$ROOT/scripts/distro/_ensure_branding_pngs.py" \
+    || log "WARN: could not ensure branding PNGs"
+fi
+
 # Fresh work tree from checked-in live-build sources
 rm -rf "$WORK"
 mkdir -p "$WORK"
