@@ -28,8 +28,8 @@ lb config noauto \
   --binary-images iso-hybrid \
   --bootloaders "syslinux grub-efi" \
   --debian-installer none \
-  --bootappend-live "boot=live components quiet splash username=picosoul hostname=picosoul ignore_uuid" \
-  --bootappend-live-failsafe "boot=live components username=picosoul hostname=picosoul noeject nomodeset vga=normal ignore_uuid modprobe.blacklist=tpm_crb" \
+  --bootappend-live "boot=live components quiet splash persistence username=picosoul hostname=picosoul ignore_uuid" \
+  --bootappend-live-failsafe "boot=live components persistence username=picosoul hostname=picosoul noeject nomodeset vga=normal ignore_uuid modprobe.blacklist=tpm_crb" \
   --iso-application "PicoSoul" \
   --iso-preparer "PicoSoul; https://github.com/h-viseria/picosoul" \
   --iso-publisher "PicoAI; https://picoai.org/picosoul/" \
