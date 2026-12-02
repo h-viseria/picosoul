@@ -317,6 +317,29 @@ def build_tools() -> list[Tool]:
             platforms=("linux",),
         ),
         Tool(
+            id="linux.network.wifi_list",
+            description="Scan and list nearby Wi‑Fi networks (nmcli).",
+            parameters={"type": "object", "properties": {}},
+            confirm=ConfirmLevel.NONE,
+            handler=_net_wifi_list,
+            platforms=("linux",),
+        ),
+        Tool(
+            id="linux.network.wifi_connect",
+            description="Connect to a Wi‑Fi SSID via nmcli (password optional for open networks).",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "ssid": {"type": "string"},
+                    "password": {"type": "string"},
+                },
+                "required": ["ssid"],
+            },
+            confirm=ConfirmLevel.NONE,
+            handler=_net_wifi_connect,
+            platforms=("linux",),
+        ),
+        Tool(
             id="linux.bluetooth.list",
             description=(
                 "List Bluetooth adapters and paired/connected devices via bluetoothctl. "
@@ -880,6 +903,107 @@ def _net_ping(args: dict) -> ToolResult:
     count = max(1, min(10, int(args.get("count") or 3)))
     code, out, err = run_cmd(["ping", "-c", str(count), "--", host], timeout=30)
     return result_from_cmd(code, out, err)
+
+
+def _wifi_unblock_sysfs() -> None:
+    base = Path("/sys/class/rfkill")
+    if not base.is_dir():
+        return
+    try:
+        for entry in base.iterdir():
+            soft = entry / "soft"
+            if soft.is_file():
+                try:
+                    soft.write_text("0\n", encoding="utf-8")
+                except OSError:
+                    run_cmd(
+                        ["sudo", "-n", "tee", str(soft)],
+                        timeout=5,
+                        input_text="0\n",
+                    )
+    except OSError:
+        pass
+
+
+def _wifi_prepare() -> None:
+    """Unblock radios and nudge NM wifi ifaces out of unavailable."""
+    if which("rfkill"):
+        run_cmd(["rfkill", "unblock", "all"], timeout=10)
+    else:
+        _wifi_unblock_sysfs()
+    if not which("nmcli"):
+        return
+    run_cmd(["nmcli", "networking", "on"], timeout=10)
+    run_cmd(["nmcli", "radio", "wifi", "on"], timeout=10)
+    code, out, _ = run_cmd(
+        ["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"],
+        timeout=15,
+    )
+    for ln in (out or "").splitlines():
+        parts = ln.split(":")
+        if len(parts) < 3 or parts[1] != "wifi":
+            continue
+        dev = parts[0]
+        run_cmd(["nmcli", "device", "set", dev, "managed", "yes"], timeout=10)
+        run_cmd(["ip", "link", "set", dev, "up"], timeout=10)
+
+
+def _net_wifi_list(_args: dict) -> ToolResult:
+    if not which("nmcli"):
+        return ToolResult(
+            ok=False,
+            message="nmcli not found. Install NetworkManager (nmcli).",
+        )
+    _wifi_prepare()
+    run_cmd(["nmcli", "device", "wifi", "rescan"], timeout=20)
+    code, out, err = run_cmd(
+        ["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"],
+        timeout=30,
+    )
+    if code != 0:
+        return result_from_cmd(code, out, err)
+    lines = [ln for ln in (out or "").splitlines() if ln.strip()][:40]
+    if not lines:
+        # Help diagnose unavailable radios on older ISOs without rfkill
+        _, devs, _ = run_cmd(
+            ["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"],
+            timeout=10,
+        )
+        tip = (
+            "No networks found. If devices say unavailable, soft-unblock then rescan:\n"
+            "  for f in /sys/class/rfkill/*/soft; do echo 0 | sudo tee $f; done\n"
+            "  nmcli radio wifi on; nmcli device wifi rescan\n"
+            f"Devices:\n{devs or '(none)'}"
+        )
+        return ToolResult(ok=False, message=tip, data={"networks": [], "devices": devs})
+    return ToolResult(
+        ok=True,
+        message="\n".join(lines),
+        data={"networks": lines},
+    )
+
+
+def _net_wifi_connect(args: dict) -> ToolResult:
+    if not which("nmcli"):
+        return ToolResult(ok=False, message="nmcli not found")
+    ssid = str(args.get("ssid") or "").strip()
+    password = str(args.get("password") or "")
+    if not ssid:
+        return ToolResult(ok=False, message="ssid is required")
+    _wifi_prepare()
+    argv = ["nmcli", "device", "wifi", "connect", ssid]
+    if password:
+        argv.extend(["password", password])
+    code, out, err = run_cmd(argv, timeout=60)
+    if code != 0 and which("sudo"):
+        code, out, err = run_cmd(["sudo", "-n", *argv], timeout=60)
+    return result_from_cmd(
+        code,
+        out,
+        err,
+        ok_message=f"Connected to Wi‑Fi “{ssid}”",
+        data={"ssid": ssid},
+    )
 
 
 def _net_dns(args: dict) -> ToolResult:
