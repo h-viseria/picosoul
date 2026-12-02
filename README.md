@@ -38,24 +38,29 @@ build.py         Windows exe builder
 python build.py
 ```
 
-### Live ISO (Linux or GitHub Actions)
+### Live ISO + payload (Linux or GitHub Actions)
 
 ```bash
-# Local (Ubuntu/Debian or WSL with live-build)
-./scripts/distro/build_iso.sh --dry-run   # stage only
-./scripts/distro/build_iso.sh             # full ISO → out/iso/
+# Local (Ubuntu/Debian or WSL)
+./scripts/distro/build_payload.sh         # agent squashfs → out/iso/
+./scripts/distro/build_iso.sh --dry-run   # stage thin ISO only
+./scripts/distro/build_iso.sh             # thin ISO → out/iso/
 
-# CI: Actions → “Build PicoSoul ISO” or push tag iso-0.1.0
+# CI: Actions → “Build PicoSoul ISO” (payload always; ISO optional) or tag iso-0.1.0
 ```
 
-Burn `out/iso/picosoul-*.iso` with **Rufus** (DD mode). Use **USB persistence** for models and settings — no install-to-disk in v1.
+Burn `out/iso/picosoul-*.iso` with **Rufus** (DD mode). First boot downloads
+`picosoul-payload.squashfs` when online (or place it under persistence /
+`PicoSoul/payload/`). Use **USB persistence** for payload, models, and settings —
+see [docs/PAYLOAD.md](docs/PAYLOAD.md) and [docs/PERSISTENCE.md](docs/PERSISTENCE.md).
 
 ## Design (ISO v1)
 
 - Debian **12 Bookworm**, IceWM, autologin user `picosoul`, no greeter  
-- NetworkManager + BlueZ + trimmed firmware  
-- Full OS Agent (intents/tools/local LLM) — **GGUF downloaded on first Wi‑Fi** to persistence  
-- Optional later: Craft/LibreOffice/Firefox + cloud AI providers  
+- NetworkManager + BlueZ + trimmed firmware (thin ISO)  
+- Agent delivered as **squashfs payload** (updateable without rewriting the ISO)  
+- GGUF downloaded on first Wi‑Fi to persistence  
+- Optional: LibreOffice/Firefox via first-run / portable USB  
 
 ## License
 
