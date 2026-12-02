@@ -66,6 +66,14 @@ inventory_on_startup = true
 # (config/learned_intents.json). Built-in intents always win over learned ones.
 learn_intents = true
 
+[first_run]
+# Linux: prompt (no LLM) for browser / office / PDF before chat.
+# Prefer portable AppImage/tarball on Ventoy USB; else apt. Default answer = No.
+enabled = true
+ask_browser = true
+ask_office = true
+ask_pdf = true
+
 [voice]
 # Speech-to-text (Vosk). Type "start audio" / "stop audio" in the CLI.
 # Needs: pip install -r requirements-voice.txt
