@@ -51,5 +51,6 @@ State file (mirrored when possible):
 - `PicoSoul/state/first_run.json` on the USB data partition (Ventoy)
 - `~/.config/picosoul/first_run.json` (ephemeral without persistence)
 
-Without a persistence partition, apt installs and Wi‑Fi profiles reset on reboot.
-Use `sudo picosoul-make-persistence /dev/sdX` — see [PERSISTENCE.md](PERSISTENCE.md).
+Without a persistence partition, apt installs, Wi‑Fi profiles, and the downloaded
+agent payload reset on reboot. Use `sudo picosoul-make-persistence /dev/sdX` —
+see [PERSISTENCE.md](PERSISTENCE.md). Agent payload details: [PAYLOAD.md](PAYLOAD.md).
