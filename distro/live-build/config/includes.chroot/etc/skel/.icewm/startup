@@ -1,0 +1,12 @@
+#!/bin/sh
+# PicoSoul session startup — welcome desktop + agent terminal
+sleep 1
+# Ensure wallpaper (some IceWM builds ignore preferences until set)
+if command -v icewmbg >/dev/null 2>&1; then
+  icewmbg --center /usr/share/picosoul/wallpaper.png &
+fi
+# Autostart agent in a terminal (asks before any model download)
+if command -v picosoul-agent >/dev/null 2>&1; then
+  xterm -fa Monospace -fs 12 -T "PicoSoul" -geometry 100x32+80+80 \
+    -e picosoul-agent &
+fi
