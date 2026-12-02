@@ -1,0 +1,12 @@
+label live-amd64
+	menu label ^PicoSoul
+	menu default
+	linux @KERNEL_LIVE@
+	initrd @INITRD_LIVE@
+	append @APPEND_LIVE@
+
+label live-amd64-failsafe
+	menu label PicoSoul (^safe graphics)
+	linux @KERNEL_LIVE@
+	initrd @INITRD_LIVE@
+	append @APPEND_LIVE_FAILSAFE@
