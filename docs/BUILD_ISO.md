@@ -164,4 +164,6 @@ ls /tmp/m/*.iso 2>/dev/null
 
 ## Size target
 
-Aim a **smaller thin ISO** (desktop + Wi‑Fi firmware + bootstrap; **no** agent venv / model). Agent is `picosoul-payload.squashfs`. Model lands on USB persistence after first online launch.
+ISO size is mostly **kernel + Xorg + Wi‑Fi/GPU firmware** (often ~500–800 MB), not the agent.
+The agent squashfs is only a few MB. Avoid `xserver-xorg-video-all` (pulls every driver).
+Model lands on USB persistence after first online launch.
