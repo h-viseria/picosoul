@@ -106,6 +106,8 @@ find "$WORK" -type f \( \
   \) -exec sed -i 's/\r$//' {} + 2>/dev/null || true
 find "$WORK/config/hooks" -type f -name '*.hook.*' -exec chmod +x {} \; 2>/dev/null || true
 chmod +x "$WORK/auto/config" 2>/dev/null || true
+chmod +x "$WORK/config/includes.chroot/etc/skel/.icewm/startup" 2>/dev/null || true
+# Keep wallpaper / IceWM text LF-safe (binary PNG skipped by find above)
 
 STAMP="$(date -u +%Y%m%d)"
 ISO_NAME="picosoul-${STAMP}-amd64.iso"
