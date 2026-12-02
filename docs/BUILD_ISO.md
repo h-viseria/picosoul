@@ -2,7 +2,8 @@
 
 **Goal:** plug-and-play USB (live + persistence), single user, autologin, no disk installer.  
 **Base:** Debian 12 Bookworm · IceWM · NetworkManager · BlueZ · OS Agent (local LLM default).  
-**Branding:** Boot menu says **PicoSoul** (not Debian Live); blue welcome wallpaper; agent autostarts and **asks** before any GGUF download.  
+**Branding:** GRUB title + entries say **PicoSoul** (not “Debian GNU/Linux 12…”); blue welcome wallpaper; agent autostarts and **asks** before any GGUF download.  
+**Network:** Connect Wi‑Fi before first-run apt installs (Firefox/LibreOffice). DNS errors mean offline, not a broken package.  
 **Not in ISO:** GGUF models, Firefox, LibreOffice (first-run prompts; optional Ventoy `PicoSoul/portable/` AppImages — see [PORTABLE_APPS.md](PORTABLE_APPS.md)).
 
 ## Prerequisites (local)
