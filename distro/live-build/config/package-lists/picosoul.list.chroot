@@ -1,4 +1,5 @@
-# PicoSoul — keep lean (target ISO ~600–800MB)
+# PicoSoul thin ISO — agent is NOT here (see picosoul-payload.squashfs).
+# Size is dominated by kernel + Xorg + Wi‑Fi/GPU firmware, not the agent.
 
 # live / base
 # (--apt-recommends false: pull Recommends we actually need)
@@ -18,12 +19,16 @@ parted
 e2fsprogs
 
 
-# desktop
+# desktop (avoid xserver-xorg-video-all / input-all — they pull every driver)
 xorg
-xserver-xorg-video-all
-xserver-xorg-input-all
-xserver-xorg-video-radeon
 xserver-xorg-video-amdgpu
+xserver-xorg-video-radeon
+xserver-xorg-video-intel
+xserver-xorg-video-nouveau
+xserver-xorg-video-vesa
+xserver-xorg-video-fbdev
+xserver-xorg-input-libinput
+xserver-xorg-input-evdev
 icewm
 pcmanfm
 xterm
@@ -44,12 +49,11 @@ pipewire
 wireplumber
 pipewire-audio
 
-# firmware (Bookworm non-free-firmware)
-# Radeon KMS needs firmware-amd-graphics or the laptop boots "blind"
-# Note: firmware-mediatek is NOT in Bookworm (Trixie+ only). MediaTek/Ralink
-# blobs for Bookworm live in firmware-misc-nonfree.
+# firmware (Bookworm non-free-firmware) — explicit list; no firmware-linux-nonfree
+# metapackage (it only duplicates amd-graphics + misc and confuses size audits).
+# Radeon KMS needs firmware-amd-graphics or the laptop boots "blind".
+# MediaTek/Ralink Wi‑Fi blobs live in firmware-misc-nonfree on Bookworm.
 firmware-linux-free
-firmware-linux-nonfree
 firmware-misc-nonfree
 firmware-amd-graphics
 firmware-iwlwifi
@@ -60,7 +64,6 @@ wireless-regdb
 
 
 # Thin ISO: bootstrap downloads/mounts agent payload squashfs.
-# Full agent+venv lives in picosoul-payload.squashfs (not in this image).
 python3
 xz-utils
 tar
