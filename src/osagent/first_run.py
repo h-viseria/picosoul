@@ -14,6 +14,7 @@ from __future__ import annotations
 import getpass
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -92,44 +93,273 @@ def _writable_dir(path: Path) -> bool:
         return False
 
 
-def _state_path() -> Path:
-    """Prefer a user-writable location (live user cannot write /var/lib by default)."""
-    candidates: list[Path] = []
+def _persistence_active() -> bool:
+    """True when live-boot mounted a persistence volume."""
+    for p in ("/run/live/persistence", "/lib/live/mount/persistence"):
+        path = Path(p)
+        try:
+            if path.is_dir() and any(path.iterdir()):
+                return True
+        except OSError:
+            continue
+    try:
+        if Path("/var/lib/picosoul/.persistence_ok").is_file():
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _list_usb_disks() -> list[dict[str, str]]:
+    """Candidate whole disks for persistence (prefer USB/removable)."""
+    code, out, _ = run_cmd(
+        ["lsblk", "-dnpo", "NAME,SIZE,TYPE,TRAN,RM,MODEL"],
+        timeout=15,
+    )
+    if code != 0 or not out:
+        return []
+    disks: list[dict[str, str]] = []
+    for ln in out.splitlines():
+        parts = ln.split(None, 5)
+        if len(parts) < 3:
+            continue
+        name, size, typ = parts[0], parts[1], parts[2]
+        tran = parts[3] if len(parts) > 3 else ""
+        rm = parts[4] if len(parts) > 4 else "0"
+        model = parts[5] if len(parts) > 5 else ""
+        if typ != "disk":
+            continue
+        if tran in {"nvme", "sata"} and rm not in {"1", "true"}:
+            continue
+        disks.append(
+            {
+                "name": name,
+                "size": size,
+                "tran": tran or "?",
+                "model": model.strip() or "disk",
+            }
+        )
+    disks.sort(key=lambda d: (0 if d["tran"] == "usb" else 1, d["name"]))
+    return disks
+
+
+def offer_persistence_setup() -> bool:
+    """Public entry: offer persistence before Wi‑Fi/apps. True if stopping (reboot)."""
+    if not sys.stdin.isatty():
+        return False
+    return _offer_make_persistence()
+
+
+def _offer_make_persistence() -> bool:
+    """Ask to create persistence + optional reboot. Returns True if created/stopping."""
+    if _persistence_active():
+        return False
+    helper = which("picosoul-make-persistence")
+    if not helper:
+        return False
+
+    print("")
+    print("━━ USB persistence ━━")
+    print("Without it, Wi‑Fi, Firefox, and first-run answers reset every reboot.")
+    print("File Manager ~1–2 GB is normal until a persistence partition exists.")
+    if not _ask_yn("Create persistence on this USB now? (uses free space; needs reboot)"):
+        print("  OK — later: sudo picosoul-make-persistence /dev/sdX && sudo reboot")
+        return False
+
+    disks = _list_usb_disks()
+    disk = ""
+    if not disks:
+        print("  Could not auto-detect a USB disk. Showing lsblk:")
+        code, out, _ = run_cmd(
+            ["lsblk", "-o", "NAME,SIZE,TYPE,TRAN,RM,LABEL,MOUNTPOINT"],
+            timeout=15,
+        )
+        if out:
+            print(out)
+        if not sys.stdin.isatty():
+            return False
+        try:
+            raw = input("  Enter whole-disk path (e.g. /dev/sdb), empty to cancel: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+        disk = raw
+    elif len(disks) == 1:
+        d0 = disks[0]
+        print(f"  Detected: {d0['name']}  {d0['size']}  {d0['tran']}  {d0['model']}")
+        if not _ask_yn(f"  Use {d0['name']} for persistence?"):
+            return False
+        disk = d0["name"]
+    else:
+        print("  Removable / USB disks:")
+        for i, d in enumerate(disks, 1):
+            print(f"   {i}  {d['name']:<12}  {d['size']:<8}  {d['tran']:<5}  {d['model']}")
+        if not sys.stdin.isatty():
+            return False
+        try:
+            choice = input("  Enter number (or /dev/sdX), empty to cancel: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+        if not choice:
+            return False
+        if choice.isdigit() and 1 <= int(choice) <= len(disks):
+            disk = disks[int(choice) - 1]["name"]
+        else:
+            disk = choice
+
+    base = disk.rsplit("/", 1)[-1]
+    is_partition = bool(
+        re.match(r"^sd[a-z]+\d+$", base)
+        or re.match(r"^nvme\d+n\d+p\d+$", base)
+        or re.match(r"^mmcblk\d+p\d+$", base)
+        or re.match(r"^vd[a-z]+\d+$", base)
+    )
+    if not disk.startswith("/dev/") or is_partition or not base:
+        print("  Need a whole disk like /dev/sdb (not a partition like /dev/sdb1).")
+        return False
+
+    print(f"  Creating persistence on {disk} …")
+    code, out, err = run_cmd(["sudo", helper, disk], timeout=300)
+    if code != 0:
+        print(f"  Failed: {(err or out)[:600]}")
+        print(f"  Try manually: sudo {helper} {disk}")
+        return False
+    if out:
+        print(out[-800:])
+    print("  Persistence partition created.")
+    if _ask_yn("Reboot now so persistence activates? (recommended before installing apps)"):
+        print("  Rebooting…")
+        run_cmd(["sudo", "reboot"], timeout=30)
+        return True
+    print("  Reboot later with: sudo reboot")
+    return True
+
+
+def _usb_picosoul_dirs() -> list[Path]:
+    """Writable PicoSoul/ folders on removable media (Ventoy data partition, etc.)."""
+    found: list[Path] = []
+    seen: set[str] = set()
+
+    def add(path: Path) -> None:
+        key = str(path)
+        if key in seen:
+            return
+        if _writable_dir(path / "state") or _writable_dir(path):
+            seen.add(key)
+            found.append(path)
+
+    def scan_mount(mount: Path) -> None:
+        if not mount.is_dir():
+            return
+        # Existing PicoSoul/
+        for name in ("PicoSoul", "picosoul"):
+            candidate = mount / name
+            if candidate.is_dir():
+                add(candidate)
+        # Auto-create on large writable USB/Ventoy volumes (not the tiny ISO fs)
+        try:
+            usage = shutil.disk_usage(mount)
+        except OSError:
+            return
+        if usage.total < 4 * 1024**3:  # < 4 GiB → likely ISO/overlay, skip create
+            return
+        if not _writable_dir(mount):
+            return
+        created = mount / "PicoSoul"
+        if _writable_dir(created):
+            add(created)
+
+    for root in (Path("/media"), Path("/mnt"), Path("/run/media")):
+        if not root.is_dir():
+            continue
+        try:
+            tops = list(root.iterdir())
+        except OSError:
+            continue
+        for top in tops:
+            scan_mount(top)
+            if top.is_dir():
+                try:
+                    for sub in top.iterdir():
+                        scan_mount(sub)
+                except OSError:
+                    pass
+    return found
+
+
+def _state_candidates() -> list[Path]:
+    """Ordered dirs that may hold first_run.json (read + write)."""
+    dirs: list[Path] = []
     env = os.environ.get("PICOSOUL_STATE_DIR", "").strip()
     if env:
-        candidates.append(Path(env))
-    candidates.append(Path.home() / ".config" / "picosoul")
-    candidates.append(Path("/var/lib/picosoul"))
-    candidates.append(config_dir())
-    for candidate in candidates:
+        dirs.append(Path(env))
+    dirs.append(Path("/var/lib/picosoul"))
+    for usb in _usb_picosoul_dirs():
+        dirs.append(usb / "state")
+        dirs.append(usb)
+    dirs.append(Path.home() / ".config" / "picosoul")
+    dirs.append(config_dir())
+    # dedupe
+    out: list[Path] = []
+    seen: set[str] = set()
+    for d in dirs:
+        key = str(d)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(d)
+    return out
+
+
+def _state_path() -> Path:
+    """Prefer persistence / USB, then home (live user often cannot rely on RAM overlay)."""
+    for candidate in _state_candidates():
         if _writable_dir(candidate):
             return candidate / STATE_NAME
-    # Last resort — may still fail; caller prints the error
     return Path.home() / ".config" / "picosoul" / STATE_NAME
 
 
 def _load_state() -> dict[str, Any]:
-    path = _state_path()
-    if not path.is_file():
-        return {"done": {}, "skipped": {}}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            data.setdefault("done", {})
-            data.setdefault("skipped", {})
-            return data
-    except (OSError, json.JSONDecodeError):
-        pass
+    # Merge: first existing file wins (persistence/USB before ephemeral home)
+    for candidate in _state_candidates():
+        path = candidate / STATE_NAME
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data.setdefault("done", {})
+                data.setdefault("skipped", {})
+                return data
+        except (OSError, json.JSONDecodeError):
+            continue
     return {"done": {}, "skipped": {}}
 
 
 def _save_state(state: dict[str, Any]) -> None:
-    path = _state_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    except OSError as exc:
-        print(f"  (could not save first-run state: {exc})", file=sys.stderr)
+    payload = json.dumps(state, indent=2) + "\n"
+    written = 0
+    # Write to primary + mirror onto every writable persistence/USB state dir
+    targets: list[Path] = [_state_path()]
+    for candidate in _state_candidates():
+        if candidate in (Path("/var/lib/picosoul"),) or candidate.name == "state":
+            targets.append(candidate / STATE_NAME)
+    seen: set[str] = set()
+    for path in targets:
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if not _writable_dir(path.parent):
+                continue
+            path.write_text(payload, encoding="utf-8")
+            written += 1
+        except OSError as exc:
+            print(f"  (could not save first-run state to {path}: {exc})", file=sys.stderr)
+    if written == 0:
+        print("  (warning: first-run state not saved — will re-prompt next boot)", file=sys.stderr)
 
 
 def _ask_yn(prompt: str) -> bool:
@@ -163,6 +393,22 @@ def _already_present(bundle: BundleOffer) -> str | None:
     return None
 
 
+def _portable_write_dir() -> Path | None:
+    """Best place to keep downloaded AppImages/tarballs across reboots."""
+    env = os.environ.get("PICOSOUL_PORTABLE_DIR", "").strip()
+    candidates: list[Path] = []
+    if env:
+        candidates.append(Path(env))
+    candidates.append(Path("/var/lib/picosoul/portable"))
+    for usb in _usb_picosoul_dirs():
+        candidates.append(usb / "portable")
+    candidates.append(Path.home() / "portable")
+    for c in candidates:
+        if _writable_dir(c):
+            return c
+    return None
+
+
 def _portable_roots() -> list[Path]:
     roots: list[Path] = []
     env = os.environ.get("PICOSOUL_PORTABLE_DIR", "").strip()
@@ -175,6 +421,10 @@ def _portable_roots() -> list[Path]:
             Path.home() / "portable",
         ]
     )
+    for usb in _usb_picosoul_dirs():
+        roots.append(usb / "portable")
+        roots.append(usb / "bundles")
+        roots.append(usb)
     # Common removable mount points (Ventoy / USB) — shallow scan only
     def _add_named(base: Path, depth: int = 0) -> None:
         if depth > 3 or not base.is_dir():
@@ -554,6 +804,12 @@ def _apt_install(packages: tuple[str, ...]) -> bool:
     if not _network_ready():
         _hint_connect_network()
         return False
+    if not _persistence_active():
+        print("  Warning: no persistence partition mounted.")
+        print("  apt installs live in RAM and disappear on reboot unless you run:")
+        print("    lsblk ; sudo picosoul-make-persistence /dev/sdX")
+        if not _ask_yn("  Continue apt install anyway (ephemeral)?"):
+            return False
     prefix = _apt_prefix()
     print("  Running apt-get update…")
     code, out, err = run_cmd([*prefix, "apt-get", "update"], timeout=300)
@@ -576,6 +832,58 @@ def _apt_install(packages: tuple[str, ...]) -> bool:
         return False
     print("  Installed.")
     return True
+
+
+def _download_firefox_portable() -> Path | None:
+    """Download Mozilla Firefox linux64 tarball into a persistence/USB portable dir."""
+    dest_root = _portable_write_dir()
+    if dest_root is None:
+        print("  No writable portable directory (need persistence or USB PicoSoul/).")
+        return None
+    if not _network_ready():
+        _hint_connect_network()
+        return None
+    url = "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
+    tarball = dest_root / "firefox-latest.tar.xz"
+    print(f"  Downloading Firefox to {tarball} …")
+    code, out, err = run_cmd(
+        ["curl", "-fsSL", "-o", str(tarball), url],
+        timeout=600,
+    )
+    if code != 0:
+        code, out, err = run_cmd(
+            ["wget", "-O", str(tarball), url],
+            timeout=600,
+        )
+    if code != 0 or not tarball.is_file() or tarball.stat().st_size < 1_000_000:
+        print(f"  Download failed: {(err or out)[:400]}")
+        try:
+            tarball.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
+    extract_dir = dest_root / "firefox-bundle"
+    if extract_dir.exists():
+        shutil.rmtree(extract_dir, ignore_errors=True)
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    code, out, err = run_cmd(
+        ["tar", "-xJf", str(tarball), "-C", str(extract_dir)],
+        timeout=120,
+    )
+    if code != 0:
+        print(f"  Extract failed: {(err or out)[:400]}")
+        return None
+    binary = extract_dir / "firefox" / "firefox"
+    if not binary.is_file():
+        # tarball may extract as extract_dir/firefox/firefox already
+        hits = list(extract_dir.rglob("firefox"))
+        binary = next((h for h in hits if h.is_file() and os.access(h, os.X_OK)), binary)
+    if not binary.is_file():
+        print("  Could not find firefox binary in tarball.")
+        return None
+    _make_executable(binary)
+    print(f"  Portable Firefox ready: {binary}")
+    return binary
 
 
 def _bundle_enabled(bundle: BundleOffer, fr: FirstRunConfig) -> bool:
@@ -609,8 +917,18 @@ def run_first_run_setup(
     print("")
     print("━━ PicoSoul first-run setup (no AI required) ━━")
     print("Optional apps — default is No. Portable USB bundles are preferred over apt.")
+    if _persistence_active():
+        print("Persistence: active — installs and settings should survive reboot.")
+        try:
+            Path("/var/lib/picosoul/.persistence_ok").write_text("1\n", encoding="utf-8")
+        except OSError:
+            pass
+    else:
+        print("Persistence: NOT active — settings may reset on reboot.")
+        print("  (Agent already offered setup at start; re-run after: sudo reboot)")
+        print("  Or: sudo picosoul-make-persistence /dev/sdX && sudo reboot")
     if not _network_ready():
-        print("Network/DNS not ready — apt installs will be skipped until you connect Wi‑Fi.")
+        print("Network/DNS not ready — downloads/apt will be skipped until you connect Wi‑Fi.")
     print("")
 
     for bundle in BUNDLES:
@@ -637,7 +955,24 @@ def run_first_run_setup(
                 except OSError as exc:
                     print(f"  Failed to link: {exc}")
                 continue
-            # declined portable — fall through to apt offer
+            # declined portable — fall through
+
+        # Browser: offer durable Mozilla tarball before apt (survives on USB/persistence)
+        if bundle.id == "browser" and not portable:
+            print(f"• {bundle.title}")
+            print("  Download portable Firefox into persistence/USB (keeps installer + app)?")
+            if _ask_yn("  Download portable Firefox now?"):
+                got = _download_firefox_portable()
+                if got:
+                    try:
+                        link = _link_portable(bundle, got)
+                        print(f"  Linked as {link}")
+                        done[bundle.id] = {"via": "portable_download", "path": str(got)}
+                        continue
+                    except OSError as exc:
+                        print(f"  Linked failed: {exc}")
+                else:
+                    skipped[bundle.id] = {"reason": "download_failed"}
 
         if bundle.apt_packages and package_manager() == "apt":
             print(f"• {bundle.title}")
@@ -648,14 +983,14 @@ def run_first_run_setup(
                 else:
                     skipped[bundle.id] = {"reason": "apt_failed"}
             else:
-                skipped[bundle.id] = {"reason": "declined"}
+                skipped.setdefault(bundle.id, {"reason": "declined"})
             continue
 
         if portable is None and not bundle.apt_packages:
             skipped[bundle.id] = {"reason": "unavailable"}
             continue
 
-        if portable is None:
+        if portable is None and bundle.id not in done:
             print(f"• {bundle.title}: no portable bundle found and apt unavailable — skipped")
             skipped[bundle.id] = {"reason": "unavailable"}
 
@@ -664,4 +999,7 @@ def run_first_run_setup(
     _save_state(state)
     print("")
     print("First-run setup finished. (Re-run prompts later with: picosoul-agent --first-run)")
+    if not _persistence_active():
+        print("Reminder: without a persistence partition, this setup resets on reboot.")
+        print("  sudo picosoul-make-persistence /dev/sdX && sudo reboot")
     print("")
