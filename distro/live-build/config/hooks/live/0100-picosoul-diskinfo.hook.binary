@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+# Replace Debian-oriented binary metadata shown on some boot paths.
+mkdir -p binary/.disk
+printf '%s\n' 'PicoSoul LIVE' > binary/.disk/info
+printf '%s\n' 'PicoSoul' > binary/.disk/udeb_include 2>/dev/null || true
