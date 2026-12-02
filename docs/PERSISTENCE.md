@@ -35,9 +35,12 @@ The ISO already boots with the `persistence` kernel parameter.
 |------|--------|
 | Wi‑Fi connections | `/etc/NetworkManager/…` (via `/ union`) |
 | apt Firefox / LibreOffice | system paths (via `/ union`) |
+| Agent payload squashfs | `/var/lib/picosoul/payload/picosoul-payload.squashfs` |
 | First-run state | `/var/lib/picosoul/first_run.json` (+ USB mirror) |
 | Models | `/var/lib/picosoul/models/` |
 | Portable Firefox tarball | `/var/lib/picosoul/portable/` |
+
+Payload updates (agent prompt) overwrite the squashfs on disk; reboot to use the new file. See [PAYLOAD.md](PAYLOAD.md).
 
 ## Ventoy
 
@@ -49,6 +52,7 @@ Option B — put durable files on the **Ventoy data partition** (no overlay):
 (Ventoy data)/
   picosoul-amd64.iso
   PicoSoul/
+    payload/      # optional: picosoul-payload.squashfs (+ .sha256)
     portable/     # Firefox AppImage or extracted tarball
     state/        # first_run.json mirror
 ```
