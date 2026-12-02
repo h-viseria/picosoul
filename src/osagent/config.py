@@ -90,6 +90,16 @@ class AgentConfig:
 
 
 @dataclass
+class FirstRunConfig:
+    """Deterministic first-run app prompts (no LLM). Linux live / apt + portable."""
+
+    enabled: bool = True
+    ask_browser: bool = True
+    ask_office: bool = True
+    ask_pdf: bool = True
+
+
+@dataclass
 class VoiceConfig:
     # Feature available; still requires typed "start audio"
     enabled: bool = True
@@ -106,6 +116,7 @@ class VoiceConfig:
 class AppConfig:
     llm: LLMConfig = field(default_factory=LLMConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
+    first_run: FirstRunConfig = field(default_factory=FirstRunConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     raw: dict[str, Any] = field(default_factory=dict)
 
@@ -213,4 +224,14 @@ def load_config(explicit: Path | None = None) -> AppConfig:
         sample_rate=int(voice_raw.get("sample_rate", default_voice.sample_rate)),
         device=device,
     )
-    return AppConfig(llm=llm, agent=agent, voice=voice, raw=data)
+    fr_raw = data.get("first_run") or {}
+    default_fr = FirstRunConfig()
+    first_run = FirstRunConfig(
+        enabled=bool(fr_raw.get("enabled", default_fr.enabled)),
+        ask_browser=bool(fr_raw.get("ask_browser", default_fr.ask_browser)),
+        ask_office=bool(fr_raw.get("ask_office", default_fr.ask_office)),
+        ask_pdf=bool(fr_raw.get("ask_pdf", default_fr.ask_pdf)),
+    )
+    return AppConfig(
+        llm=llm, agent=agent, first_run=first_run, voice=voice, raw=data
+    )
