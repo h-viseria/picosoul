@@ -92,11 +92,12 @@ def prompt_download(local: LocalLLMConfig, *, auto_yes: bool = False) -> bool:
         return False
 
     try:
-        answer = input("Download now? [Y/n] ").strip().lower()
+        # Default No — never download unless the user opts in
+        answer = input("Download now? [y/N] ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         print()
         return False
-    return answer in {"", "y", "yes"}
+    return answer in {"y", "yes"}
 
 
 def ensure_local_model(
