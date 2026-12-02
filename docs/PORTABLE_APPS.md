@@ -45,4 +45,11 @@ picosoul-agent --first-run
 picosoul-agent --skip-first-run
 ```
 
-State file: `/var/lib/picosoul/first_run.json` (live) or `config/first_run.json`.
+State file (mirrored when possible):
+
+- `/var/lib/picosoul/first_run.json` (needs live **persistence** partition)
+- `PicoSoul/state/first_run.json` on the USB data partition (Ventoy)
+- `~/.config/picosoul/first_run.json` (ephemeral without persistence)
+
+Without a persistence partition, apt installs and Wi‑Fi profiles reset on reboot.
+Use `sudo picosoul-make-persistence /dev/sdX` — see [PERSISTENCE.md](PERSISTENCE.md).
