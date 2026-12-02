@@ -21,8 +21,10 @@ lb config noauto \
   --security true \
   --updates true \
   --binary-images iso-hybrid \
+  --bootloaders "syslinux grub-efi" \
   --debian-installer none \
-  --bootappend-live "boot=live components quiet splash username=picosoul hostname=picosoul persistence" \
+  --bootappend-live "boot=live components quiet splash username=picosoul hostname=picosoul live-media-timeout=60" \
+  --bootappend-live-failsafe "boot=live components username=picosoul hostname=picosoul noeject noapic noapm nodma nomodeset nolocales noswap vga=normal live-media-timeout=60" \
   --iso-application "PicoSoul" \
   --iso-preparer "PicoSoul; https://github.com/h-viseria/picosoul" \
   --iso-publisher "PicoAI; https://picoai.org/picosoul/" \
@@ -33,7 +35,7 @@ lb config noauto \
   --apt-source-archives false \
   --apt-recommends false \
   --firmware-binary false \
-  --firmware-chroot false \
+  --firmware-chroot true \
   --cache true \
   --debootstrap-options "--keyring=/usr/share/keyrings/debian-archive-keyring.gpg" \
   "${@}"
