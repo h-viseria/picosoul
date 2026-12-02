@@ -1,13 +1,22 @@
-# Build PicoSoul live ISO and publish to GitHub Releases.
+# Build PicoSoul thin ISO + squashfs payload; publish to GitHub Releases.
 # Repo: https://github.com/h-viseria/picosoul
 #
 # Does NOT run on every push (ISO builds are heavy).
 # Run manually: Actions → "Build PicoSoul ISO" → Run workflow
 # Or push a tag: git tag iso-0.1.0 && git push origin iso-0.1.0
+#
+# Stable URLs:
+#   .../releases/download/iso-latest/picosoul-amd64.iso
+#   .../releases/download/iso-latest/picosoul-payload.squashfs
 name: Build PicoSoul ISO
 
 on:
   workflow_dispatch:
+    inputs:
+      build_iso:
+        description: "Also build the thin live ISO (slow)"
+        type: boolean
+        default: true
   push:
     tags:
       - "iso-*"
@@ -23,21 +32,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install live-build deps
+      - name: Install build deps
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             debootstrap squashfs-tools xorriso \
             isolinux syslinux-common rsync dpkg-dev \
             apt-utils wget ca-certificates cpio gzip tar \
-            debian-archive-keyring
+            debian-archive-keyring python3 python3-venv python3-pip
           # debootstrap expects .gpg; some hosts only ship .pgp — normalize
           if [[ ! -f /usr/share/keyrings/debian-archive-keyring.gpg ]]; then
             if [[ -f /usr/share/keyrings/debian-archive-keyring.pgp ]]; then
               sudo ln -sf /usr/share/keyrings/debian-archive-keyring.pgp \
                 /usr/share/keyrings/debian-archive-keyring.gpg
             else
-              # Pull Debian's keyring package if Ubuntu's is incomplete
               KR="$(wget -qO- https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/ \
                 | grep -oE 'debian-archive-keyring_[0-9][^\"<> ]+_all\.deb' \
                 | sort -u | tail -1)"
@@ -47,9 +55,7 @@ jobs:
             fi
           fi
           ls -la /usr/share/keyrings/debian-archive-keyring.* || true
-          # Ubuntu's live-build still uses obsolete "bookworm/updates" security
-          # paths. Install Debian live-build (all.deb) so Bookworm uses
-          # security.debian.org/debian-security + bookworm-security.
+          # Prefer Debian live-build for Bookworm security suite paths
           sudo apt-get remove -y live-build || true
           LB_VER="$(wget -qO- https://deb.debian.org/debian/pool/main/l/live-build/ \
             | grep -oE 'live-build_[0-9][^\"<> ]+_all\.deb' \
@@ -60,66 +66,85 @@ jobs:
           sudo dpkg -i "/tmp/${LB_VER}" || sudo apt-get install -fy
           lb --version || true
 
-      - name: Build ISO
+      - name: Normalize LF (Windows sync)
         run: |
-          # Windows sync can leave CRLF. Package lists with \r make apt
-          # look up "live-boot\r" → Unable to locate package.
-          # (find -exec + returns 123 if any sed fails — don't abort on that)
           find scripts/distro distro/live-build -type f \( \
               -name '*.sh' -o -name 'config' -o -name '*.hook.*' \
               -o -name '*.list*' -o -name '*.chroot' -o -name 'README' \
               -o -name '*.conf' -o -name '*.toml' -o -name '*.txt' \
               -o -name 'startup' -o -name 'picosoul-wifi-unblock' \
+              -o -name 'picosoul-bootstrap' -o -name 'picosoul-make-persistence' \
             \) -exec sed -i 's/\r$//' {} + || true
-          # Prove package list is LF before build
           if grep -q $'\r' distro/live-build/config/package-lists/*.list* 2>/dev/null; then
             echo "ERROR: CRLF still present in package-lists after strip"
-            od -c distro/live-build/config/package-lists/picosoul.list.chroot | head
             exit 1
           fi
-          echo "package-lists LF check OK"
-          # Catch Bookworm-missing packages early (e.g. firmware-mediatek is Trixie+)
           if grep -E '^[[:space:]]*firmware-mediatek[[:space:]]*$' \
               distro/live-build/config/package-lists/*.list* 2>/dev/null; then
-            echo "ERROR: firmware-mediatek is not in Debian Bookworm (use firmware-misc-nonfree)"
+            echo "ERROR: firmware-mediatek is not in Debian Bookworm"
             exit 1
           fi
-          chmod +x scripts/distro/build_iso.sh distro/live-build/auto/config
+          chmod +x scripts/distro/build_iso.sh scripts/distro/build_payload.sh \
+            distro/live-build/auto/config
           find distro/live-build/config/hooks -type f -exec chmod +x {} \;
-          # Run as root (sudo -E is ignored on these runners)
-          sudo ./scripts/distro/build_iso.sh
+          find distro/live-build/config/includes.chroot/usr/local/bin -type f -exec chmod +x {} \;
 
-      - name: Upload ISO artifact
+      - name: Build payload squashfs
+        run: ./scripts/distro/build_payload.sh
+
+      - name: Build ISO
+        if: >-
+          github.event_name == 'push' ||
+          github.event.inputs.build_iso == 'true' ||
+          github.event.inputs.build_iso == true
+        run: sudo ./scripts/distro/build_iso.sh
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: picosoul-iso
+          name: picosoul-release
           path: |
             out/iso/*.iso
+            out/iso/*.squashfs
             out/iso/*.sha256
+            out/iso/*.manifest.json
           if-no-files-found: error
           retention-days: 14
 
-      # Stable URL: .../releases/latest/download/picosoul-amd64.iso
-      - name: Stage stable ISO names
+      - name: Stage stable release names
         run: |
           set -euo pipefail
-          ISO="$(ls out/iso/picosoul-*-amd64.iso | head -1)"
-          test -f "$ISO"
-          HASH="$(sha256sum "$ISO" | awk '{print $1}')"
-          cp -f "$ISO" out/iso/picosoul-amd64.iso
-          printf '%s  picosoul-amd64.iso\n' "$HASH" > out/iso/picosoul-amd64.iso.sha256
+          test -f out/iso/picosoul-payload.squashfs
+          test -f out/iso/picosoul-payload.squashfs.sha256
+          test -f out/iso/picosoul-payload.manifest.json
+
           {
-            echo "PicoSoul live ISO (Debian Bookworm hybrid)."
+            echo "PicoSoul thin live ISO + agent payload (squashfs)."
             echo
             echo "Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "Source file: $(basename "$ISO")"
             echo "Commit: ${GITHUB_SHA}"
             echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
             echo "Stable assets (replaced each build):"
-            echo "* picosoul-amd64.iso"
-            echo "* picosoul-amd64.iso.sha256"
+            echo "* picosoul-payload.squashfs"
+            echo "* picosoul-payload.squashfs.sha256"
+            echo "* picosoul-payload.manifest.json"
           } > out/iso/RELEASE_NOTES.md
+
+          if ls out/iso/picosoul-*-amd64.iso >/dev/null 2>&1; then
+            ISO="$(ls out/iso/picosoul-*-amd64.iso | head -1)"
+            HASH="$(sha256sum "$ISO" | awk '{print $1}')"
+            cp -f "$ISO" out/iso/picosoul-amd64.iso
+            printf '%s  picosoul-amd64.iso\n' "$HASH" > out/iso/picosoul-amd64.iso.sha256
+            {
+              echo "* picosoul-amd64.iso"
+              echo "* picosoul-amd64.iso.sha256"
+            } >> out/iso/RELEASE_NOTES.md
+            echo "HAVE_ISO=1" >> "$GITHUB_ENV"
+          else
+            echo "HAVE_ISO=0" >> "$GITHUB_ENV"
+            echo "(ISO not built this run — payload-only update.)" >> out/iso/RELEASE_NOTES.md
+          fi
 
       - name: Replace previous iso-latest assets
         env:
@@ -127,19 +152,50 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view iso-latest >/dev/null 2>&1; then
-            gh release delete-asset iso-latest picosoul-amd64.iso --yes || true
-            gh release delete-asset iso-latest picosoul-amd64.iso.sha256 --yes || true
+            # Always refresh payload assets
+            for f in \
+              picosoul-payload.squashfs \
+              picosoul-payload.squashfs.sha256 \
+              picosoul-payload.manifest.json
+            do
+              gh release delete-asset iso-latest "$f" --yes || true
+            done
+            # Only replace ISO when this run built one (keep prior ISO otherwise)
+            if [[ "${HAVE_ISO}" == "1" ]]; then
+              gh release delete-asset iso-latest picosoul-amd64.iso --yes || true
+              gh release delete-asset iso-latest picosoul-amd64.iso.sha256 --yes || true
+            fi
           fi
 
-      - name: Publish iso-latest Release
+      - name: Publish iso-latest Release (with ISO)
+        if: env.HAVE_ISO == '1'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: iso-latest
-          name: PicoSoul ISO (latest)
+          name: PicoSoul ISO + payload (latest)
           body_path: out/iso/RELEASE_NOTES.md
           files: |
             out/iso/picosoul-amd64.iso
             out/iso/picosoul-amd64.iso.sha256
+            out/iso/picosoul-payload.squashfs
+            out/iso/picosoul-payload.squashfs.sha256
+            out/iso/picosoul-payload.manifest.json
+          make_latest: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish iso-latest Release (payload only)
+        if: env.HAVE_ISO != '1'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: iso-latest
+          name: PicoSoul ISO + payload (latest)
+          body_path: out/iso/RELEASE_NOTES.md
+          files: |
+            out/iso/picosoul-payload.squashfs
+            out/iso/picosoul-payload.squashfs.sha256
+            out/iso/picosoul-payload.manifest.json
           make_latest: true
           fail_on_unmatched_files: true
         env:
@@ -152,6 +208,10 @@ jobs:
           files: |
             out/iso/picosoul-*-amd64.iso
             out/iso/picosoul-*-amd64.iso.sha256
+            out/iso/picosoul-payload.squashfs
+            out/iso/picosoul-payload.squashfs.sha256
+            out/iso/picosoul-payload.manifest.json
           generate_release_notes: true
+          fail_on_unmatched_files: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
