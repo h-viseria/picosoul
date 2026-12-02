@@ -1,12 +1,18 @@
-# OS Agent runtime (in ISO)
+# OS Agent runtime
 
-- python3
-- python3-venv
-- python3-pip
-- ca-certificates
-- curl
-- tar
-- xz-utils
+## Thin ISO (bootstrap only)
+
+- python3 (optional helpers)
+- ca-certificates, curl
+- squashfs-tools
+- tar, xz-utils, fuse3, libfuse2
+
+Agent code + venv are **not** in the ISO.
+
+## Payload (`picosoul-payload.squashfs`)
+
+Built by `scripts/distro/build_payload.sh` from `src/`, `config/`, `requirements-payload.txt`.
+Mounted at `/run/picosoul/payload`; cached at `/var/lib/picosoul/payload/`.
 
 GGUF models are **not** packaged; downloaded on first launch to persistence.
-llama-server (Linux) may be bundled under `/opt/picosoul/external/llama.cpp` by the ISO hook.
+See `docs/PAYLOAD.md`.
