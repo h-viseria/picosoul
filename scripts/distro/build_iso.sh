@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build PicoSoul live ISO (Debian Bookworm, hybrid, no disk installer).
+# Build PicoSoul thin live ISO (Debian Bookworm, hybrid, no disk installer).
+# Agent is NOT included — build the squashfs with build_payload.sh.
 #
 # Outputs (gitignored):
 #   out/iso/picosoul-<date>.iso
@@ -8,6 +9,7 @@
 #   out/cache/  — apt/lb cache
 #
 # Usage (from repo root, on Linux or WSL):
+#   ./scripts/distro/build_payload.sh
 #   ./scripts/distro/build_iso.sh
 #   ./scripts/distro/build_iso.sh --dry-run   # stage only, do not lb build
 #
@@ -79,30 +81,12 @@ if [[ -f "$ROOT/scripts/distro/_ensure_branding_pngs.py" ]]; then
 fi
 
 # Fresh work tree from checked-in live-build sources
+# Agent is NOT staged into the ISO — it ships as picosoul-payload.squashfs
 rm -rf "$WORK"
 mkdir -p "$WORK"
 rsync -a --delete \
   --exclude 'cache' \
   "$DISTRO_LB/" "$WORK/"
-
-# Stage agent sources for chroot hook (/build/picosoul-agent)
-STAGE="$WORK/config/includes.chroot/build/picosoul-agent"
-mkdir -p "$STAGE"
-rsync -a \
-  --exclude '__pycache__' \
-  --exclude '*.pyc' \
-  "$ROOT/src" "$STAGE/"
-rsync -a \
-  --exclude 'config.local.toml' \
-  --exclude 'inventory.json' \
-  --exclude 'learned_intents.json' \
-  --exclude 'models' \
-  "$ROOT/config" "$STAGE/"
-cp "$ROOT/requirements.txt" "$STAGE/"
-# Drop voice extras from ISO by default (keeps image smaller)
-if [[ -f "$ROOT/requirements-voice.txt" ]]; then
-  cp "$ROOT/requirements-voice.txt" "$STAGE/" || true
-fi
 
 # Strip CRLF (Windows sync). Package lists MUST be LF — apt treats
 # "live-boot\r" as a different name and reports Unable to locate package.
@@ -110,19 +94,20 @@ find "$WORK" -type f \( \
     -name 'config' -o -name '*.hook.*' -o -name '*.sh' \
     -o -name '*.list*' -o -name '*.chroot' -o -name 'README' \
     -o -name '*.conf' -o -name '*.toml' -o -name '*.txt' \
+    -o -name 'startup' -o -name 'picosoul-bootstrap' \
+    -o -name 'picosoul-wifi-unblock' -o -name 'picosoul-make-persistence' \
   \) -exec sed -i 's/\r$//' {} + 2>/dev/null || true
 find "$WORK/config/hooks" -type f -name '*.hook.*' -exec chmod +x {} \; 2>/dev/null || true
 chmod +x "$WORK/auto/config" 2>/dev/null || true
 chmod +x "$WORK/config/includes.chroot/etc/skel/.icewm/startup" 2>/dev/null || true
-# Keep wallpaper / IceWM text LF-safe (binary PNG skipped by find above)
+chmod +x "$WORK/config/includes.chroot/usr/local/bin/"* 2>/dev/null || true
 
 STAMP="$(date -u +%Y%m%d)"
 ISO_NAME="picosoul-${STAMP}-amd64.iso"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  log "dry-run: staged live-build tree at $WORK"
-  log "dry-run: agent staged at $STAGE"
-  log "dry-run: skip lb build"
+  log "dry-run: staged live-build tree at $WORK (thin ISO, no agent venv)"
+  log "dry-run: skip lb build — build payload with scripts/distro/build_payload.sh"
   exit 0
 fi
 
