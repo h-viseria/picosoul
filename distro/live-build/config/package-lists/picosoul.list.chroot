@@ -43,6 +43,8 @@ pipewire-audio
 
 # firmware (Bookworm non-free-firmware)
 # Radeon KMS needs firmware-amd-graphics or the laptop boots "blind"
+# Note: firmware-mediatek is NOT in Bookworm (Trixie+ only). MediaTek/Ralink
+# blobs for Bookworm live in firmware-misc-nonfree.
 firmware-linux-free
 firmware-linux-nonfree
 firmware-misc-nonfree
@@ -51,7 +53,6 @@ firmware-iwlwifi
 firmware-realtek
 firmware-atheros
 firmware-brcm80211
-firmware-mediatek
 wireless-regdb
 
 
