@@ -5,9 +5,13 @@ sleep 1
 if command -v picosoul-wifi-unblock >/dev/null 2>&1; then
   picosoul-wifi-unblock &
 fi
-# Ensure wallpaper (some IceWM builds ignore preferences until set)
+# Ensure wallpaper (exact name: wallpaper.png). Fall back to solid color.
 if command -v icewmbg >/dev/null 2>&1; then
-  icewmbg --center /usr/share/picosoul/wallpaper.png &
+  if [ -f /usr/share/picosoul/wallpaper.png ]; then
+    icewmbg --center /usr/share/picosoul/wallpaper.png &
+  else
+    icewmbg --color "#1565C0" &
+  fi
 fi
 # Autostart agent in a terminal (asks before any model download)
 if command -v picosoul-agent >/dev/null 2>&1; then
