@@ -59,11 +59,11 @@ firmware-brcm80211
 wireless-regdb
 
 
-# agent runtime + AppImage support (portable Firefox/LibreOffice on USB)
+# Thin ISO: bootstrap downloads/mounts agent payload squashfs.
+# Full agent+venv lives in picosoul-payload.squashfs (not in this image).
 python3
-python3-venv
-python3-pip
 xz-utils
 tar
+squashfs-tools
 fuse3
 libfuse2
