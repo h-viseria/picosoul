@@ -86,10 +86,13 @@ def main(argv: list[str] | None = None) -> int:
         if host == HostOS.LINUX and not args.skip_first_run:
             # Persistence first (may reboot); then Wi‑Fi + apps so they stick
             from osagent.first_run import offer_persistence_setup
+            from osagent.payload_update import offer_payload_update
 
             if offer_persistence_setup():
                 return 0
             ensure_network_interactive()
+            # Optional: overwrite persistent squashfs; applies next boot
+            offer_payload_update()
         if not args.skip_first_run:
             run_first_run_setup(
                 host=host,
