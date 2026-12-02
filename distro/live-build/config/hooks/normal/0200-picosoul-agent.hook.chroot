@@ -6,7 +6,9 @@ set -e
 AGENT_SRC="/build/picosoul-agent"
 DEST="/opt/picosoul"
 
-mkdir -p "$DEST" /var/lib/picosoul/models /usr/share/picosoul
+mkdir -p "$DEST" /var/lib/picosoul/models /var/lib/picosoul/portable /usr/share/picosoul
+# Live user must be able to write models + state (user is created at boot)
+chmod 1777 /var/lib/picosoul /var/lib/picosoul/models /var/lib/picosoul/portable 2>/dev/null || true
 
 if [ -d "$AGENT_SRC/src" ]; then
   cp -a "$AGENT_SRC/src" "$DEST/"
@@ -53,6 +55,25 @@ echo ""
 exec /opt/picosoul/venv/bin/python -m osagent "$@"
 EOF
 chmod +x /usr/local/bin/picosoul-agent
+chmod +x /usr/local/bin/picosoul-wifi-unblock 2>/dev/null || true
+# Unblock radios at boot (before desktop)
+mkdir -p /etc/systemd/system/multi-user.target.wants
+cat >/etc/systemd/system/picosoul-wifi-unblock.service <<'EOF'
+[Unit]
+Description=PicoSoul unblock Wi-Fi radios
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/picosoul-wifi-unblock
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -sf /etc/systemd/system/picosoul-wifi-unblock.service \
+  /etc/systemd/system/multi-user.target.wants/picosoul-wifi-unblock.service 2>/dev/null || true
 
 # Applications menu entry
 mkdir -p /usr/share/applications /etc/skel/Desktop
