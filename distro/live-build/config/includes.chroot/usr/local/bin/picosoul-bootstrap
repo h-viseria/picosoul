@@ -1,0 +1,135 @@
+#!/bin/sh
+# Locate / download / mount PicoSoul agent payload (squashfs).
+# Persistent copy: /var/lib/picosoul/payload/picosoul-payload.squashfs
+# Mount point:     /run/picosoul/payload
+set -eu
+
+PAYLOAD_NAME="picosoul-payload.squashfs"
+PAYLOAD_DIR="${PICOSOUL_PAYLOAD_DIR:-/var/lib/picosoul/payload}"
+PAYLOAD_FILE="${PAYLOAD_DIR}/${PAYLOAD_NAME}"
+MOUNT_POINT="${PICOSOUL_PAYLOAD_MOUNT:-/run/picosoul/payload}"
+AGENT_ROOT="${MOUNT_POINT}/opt/picosoul"
+BASE_URL="${PICOSOUL_PAYLOAD_URL:-https://github.com/h-viseria/picosoul/releases/download/iso-latest}"
+
+log() { printf '[picosoul-bootstrap] %s\n' "$*"; }
+
+mkdir -p "$PAYLOAD_DIR" "$MOUNT_POINT" \
+  /var/lib/picosoul/models /var/lib/picosoul/portable 2>/dev/null || true
+chmod 1777 /var/lib/picosoul /var/lib/picosoul/models \
+  /var/lib/picosoul/portable "$PAYLOAD_DIR" 2>/dev/null || true
+
+already_mounted() {
+  if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
+    [ -x "$AGENT_ROOT/venv/bin/python" ]
+    return $?
+  fi
+  return 1
+}
+
+if already_mounted; then
+  log "payload already mounted at $MOUNT_POINT"
+  exit 0
+fi
+
+find_local_payload() {
+  if [ -f "$PAYLOAD_FILE" ] && [ -s "$PAYLOAD_FILE" ]; then
+    printf '%s\n' "$PAYLOAD_FILE"
+    return 0
+  fi
+  for root in /media /mnt /run/media; do
+    [ -d "$root" ] || continue
+    # shallow find: */PicoSoul/payload/*.squashfs
+    find "$root" -maxdepth 5 -type f -name "$PAYLOAD_NAME" 2>/dev/null | head -1
+  done
+}
+
+verify_sha256() {
+  file="$1"
+  sumfile="$2"
+  [ -f "$sumfile" ] || return 1
+  expect="$(awk '{print $1; exit}' "$sumfile")"
+  [ -n "$expect" ] || return 1
+  got="$(sha256sum "$file" | awk '{print $1}')"
+  [ "$got" = "$expect" ]
+}
+
+download_payload() {
+  dest="$1"
+  partial="${dest}.partial"
+  sum_partial="${dest}.sha256.partial"
+  log "downloading ${BASE_URL}/${PAYLOAD_NAME}"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fL --retry 3 -o "$partial" "${BASE_URL}/${PAYLOAD_NAME}" || return 1
+    curl -fL --retry 3 -o "$sum_partial" "${BASE_URL}/${PAYLOAD_NAME}.sha256" || return 1
+  elif command -v wget >/dev/null 2>&1; then
+    wget -O "$partial" "${BASE_URL}/${PAYLOAD_NAME}" || return 1
+    wget -O "$sum_partial" "${BASE_URL}/${PAYLOAD_NAME}.sha256" || return 1
+  else
+    log "need curl or wget to download payload"
+    return 1
+  fi
+  if ! verify_sha256 "$partial" "$sum_partial"; then
+    log "SHA256 mismatch — refusing to install payload"
+    rm -f "$partial" "$sum_partial"
+    return 1
+  fi
+  mv -f "$partial" "$dest"
+  mv -f "$sum_partial" "${dest}.sha256"
+  # Keep manifest for update checks when available
+  if command -v curl >/dev/null 2>&1; then
+    curl -fL --retry 2 -o "${PAYLOAD_DIR}/picosoul-payload.manifest.json" \
+      "${BASE_URL}/picosoul-payload.manifest.json" 2>/dev/null || true
+  fi
+  log "saved $dest"
+}
+
+LOCAL="$(find_local_payload || true)"
+if [ -z "${LOCAL}" ]; then
+  log "no local payload — attempting download"
+  download_payload "$PAYLOAD_FILE" || {
+    log "ERROR: payload missing and download failed (connect Wi‑Fi, then re-run)"
+    exit 1
+  }
+  LOCAL="$PAYLOAD_FILE"
+elif [ "$LOCAL" != "$PAYLOAD_FILE" ]; then
+  # Copy from USB/Ventoy into persistence path when writable
+  if mkdir -p "$PAYLOAD_DIR" 2>/dev/null && touch "${PAYLOAD_DIR}/.w" 2>/dev/null; then
+    rm -f "${PAYLOAD_DIR}/.w"
+    if [ ! -f "$PAYLOAD_FILE" ]; then
+      log "caching $LOCAL → $PAYLOAD_FILE"
+      cp -f "$LOCAL" "$PAYLOAD_FILE" || true
+      cp -f "${LOCAL}.sha256" "${PAYLOAD_FILE}.sha256" 2>/dev/null || true
+      [ -f "$PAYLOAD_FILE" ] && LOCAL="$PAYLOAD_FILE"
+    fi
+  fi
+fi
+
+# Verify checksum when present
+if [ -f "${LOCAL}.sha256" ]; then
+  if ! verify_sha256 "$LOCAL" "${LOCAL}.sha256"; then
+    log "ERROR: local payload checksum failed — delete and re-download"
+    exit 1
+  fi
+fi
+
+log "mounting $LOCAL → $MOUNT_POINT"
+if command -v sudo >/dev/null 2>&1; then
+  sudo mkdir -p "$MOUNT_POINT"
+  sudo mount -t squashfs -o loop,ro "$LOCAL" "$MOUNT_POINT" || {
+    log "ERROR: mount failed"
+    exit 1
+  }
+else
+  mkdir -p "$MOUNT_POINT"
+  mount -t squashfs -o loop,ro "$LOCAL" "$MOUNT_POINT" || {
+    log "ERROR: mount failed"
+    exit 1
+  }
+fi
+
+if [ ! -x "$AGENT_ROOT/venv/bin/python" ]; then
+  log "ERROR: mounted image missing $AGENT_ROOT/venv/bin/python"
+  exit 1
+fi
+log "payload ready (version $(cat "$AGENT_ROOT/VERSION" 2>/dev/null || echo unknown))"
+exit 0
