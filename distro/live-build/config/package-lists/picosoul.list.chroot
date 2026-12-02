@@ -1,8 +1,14 @@
 # PicoSoul — keep lean (target ISO ~600–800MB)
 
 # live / base
+# (--apt-recommends false: pull Recommends we actually need)
 live-boot
+live-boot-initramfs-tools
 live-config
+live-config-systemd
+live-tools
+user-setup
+uuid-runtime
 sudo
 locales
 ca-certificates
@@ -13,6 +19,8 @@ rsync
 xorg
 xserver-xorg-video-all
 xserver-xorg-input-all
+xserver-xorg-video-radeon
+xserver-xorg-video-amdgpu
 icewm
 pcmanfm
 xterm
@@ -30,11 +38,16 @@ wireplumber
 pipewire-audio
 
 # firmware (Bookworm non-free-firmware)
+# Radeon KMS needs firmware-amd-graphics or the laptop boots "blind"
 firmware-linux-free
+firmware-linux-nonfree
 firmware-misc-nonfree
+firmware-amd-graphics
 firmware-iwlwifi
 firmware-realtek
 firmware-atheros
+wireless-regdb
+
 
 # agent runtime
 python3
