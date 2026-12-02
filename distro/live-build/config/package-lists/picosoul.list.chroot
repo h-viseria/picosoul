@@ -31,6 +31,10 @@ xdg-utils
 # network / bt / audio
 network-manager
 network-manager-gnome
+wpasupplicant
+rfkill
+iw
+wireless-tools
 bluez
 blueman
 pipewire
@@ -46,6 +50,8 @@ firmware-amd-graphics
 firmware-iwlwifi
 firmware-realtek
 firmware-atheros
+firmware-brcm80211
+firmware-mediatek
 wireless-regdb
 
 
