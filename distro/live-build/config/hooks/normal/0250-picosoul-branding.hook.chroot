@@ -14,3 +14,24 @@ printf '%s\n' 'PicoSoul' >/etc/issue
 printf '%s\n' 'PicoSoul \\n \\l' >/etc/issue.net 2>/dev/null || true
 mkdir -p /etc/motd.d
 printf '%s\n' 'PicoSoul — at your service.' >/etc/motd
+
+# Wallpaper must be exactly wallpaper.png (IceWM preferences + startup).
+# If the binary was missing from the build tree, synthesize a solid blue PNG.
+WALL=/usr/share/picosoul/wallpaper.png
+mkdir -p /usr/share/picosoul
+if [ ! -s "$WALL" ]; then
+  python3 - <<'PY' || true
+import struct, zlib
+from pathlib import Path
+w, h, rgb = 1920, 1080, (0x15, 0x65, 0xC0)
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+Path("/usr/share/picosoul/wallpaper.png").write_bytes(png)
+print("generated missing wallpaper.png", len(png))
+PY
+fi
+chmod 644 "$WALL" 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-make-persistence 2>/dev/null || true
