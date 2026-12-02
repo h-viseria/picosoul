@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+# Soften Debian-facing greeter strings where packages leave them.
+# Boot menu titles are set via config/bootloaders (PicoSoul).
+
+# os-release pretty name for neofetch / some desktop bits
+if [ -f /etc/os-release ]; then
+  sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="PicoSoul"/' /etc/os-release || true
+  sed -i 's/^NAME=.*/NAME="PicoSoul"/' /etc/os-release || true
+fi
+
+# issue / motd
+printf '%s\n' 'PicoSoul' >/etc/issue
+printf '%s\n' 'PicoSoul \\n \\l' >/etc/issue.net 2>/dev/null || true
+mkdir -p /etc/motd.d
+printf '%s\n' 'PicoSoul — at your service.' >/etc/motd
