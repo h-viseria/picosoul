@@ -83,12 +83,38 @@ https://github.com/h-viseria/picosoul/releases/latest/download/picosoul-amd64.is
 
 Paste that into `opensource/picosoul/index.html` (e.g. the Alpha CTA). Re-running the ISO workflow refreshes the same URLs.
 
-## USB (Rufus)
+## USB boot (important)
 
-1. Download the Release ISO  
-2. Rufus → select USB → **DD Image** mode for hybrid ISO  
-3. Add a **persistence** partition/file (or follow PicoSoul first-boot helper when available)  
-4. Boot → Wi‑Fi → OS Agent downloads GGUF onto persistence  
+This image is a Debian **iso-hybrid** (BIOS Syslinux + UEFI GRUB).
+
+### Rufus (preferred for first test)
+
+1. Download `picosoul-amd64.iso` and verify `.sha256`
+2. Rufus → select the USB → select the ISO  
+3. When prompted, choose **DD Image mode** (not ISO mode)  
+4. Firmware: disable **Secure Boot** (and Fast Boot if present)  
+5. Boot the USB entry named like `UEFI: …` if the laptop is UEFI  
+6. If the screen stays black / GPU errors: at the boot menu pick **failsafe** / **nomodeset** (live-build failsafe entry)
+
+### Ventoy
+
+- Use **normal boot only** — never **Boot via memdisk** (that yields `Unable to find a medium containing a live file system`)
+- Prefer UEFI boot of Ventoy
+- If graphics fail, edit the kernel line once and add `nomodeset`
+
+### Persistence
+
+Default ISO no longer forces `persistence` on the cmdline (it confused Ventoy / empty sticks). Add persistence later with a labeled volume when needed.
+
+### If you land in `(initramfs)`
+
+```
+ls /dev/sd*
+blkid
+mkdir /tmp/m && mount /dev/sdX1 /tmp/m && ls /tmp/m/live
+```
+
+You want to see `filesystem.squashfs`. If the file is missing, the USB write is wrong (rewrite with Rufus **DD**). If it is present but live-boot still fails, reboot and add `live-media=removable-usb`.
 
 ## Size target
 
