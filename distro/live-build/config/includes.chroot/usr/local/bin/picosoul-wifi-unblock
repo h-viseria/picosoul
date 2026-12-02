@@ -1,0 +1,27 @@
+#!/bin/sh
+# Soft-unblock Wi‑Fi/BT radios (common on laptops + USB sticks).
+# Works even when the rfkill binary is not installed.
+
+if command -v rfkill >/dev/null 2>&1; then
+  rfkill unblock wifi 2>/dev/null || true
+  rfkill unblock wlan 2>/dev/null || true
+  rfkill unblock all 2>/dev/null || true
+else
+  # sysfs fallback (same as `rfkill unblock`)
+  for soft in /sys/class/rfkill/*/soft; do
+    [ -w "$soft" ] || continue
+    echo 0 >"$soft" 2>/dev/null || true
+  done
+fi
+
+if command -v nmcli >/dev/null 2>&1; then
+  nmcli networking on 2>/dev/null || true
+  nmcli radio wifi on 2>/dev/null || true
+  # Mark wifi ifaces managed and nudge them out of "unavailable"
+  nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null | while IFS=: read -r dev type state; do
+    [ "$type" = "wifi" ] || continue
+    nmcli device set "$dev" managed yes 2>/dev/null || true
+    ip link set "$dev" up 2>/dev/null || true
+  done
+  nmcli device wifi rescan 2>/dev/null || true
+fi
