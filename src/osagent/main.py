@@ -78,15 +78,19 @@ def main(argv: list[str] | None = None) -> int:
     print(f"platform catalog: {host.value}")
     print(f"llm.provider: {cfg.llm.provider}")
 
-    # Deterministic first-run apps (browser/office) — before any LLM/model work
-    if not args.skip_first_run and args.once is None:
-        from osagent.first_run import run_first_run_setup
+    # Wi‑Fi (if offline) + optional apps — before any LLM/model work
+    if args.once is None:
+        from osagent.first_run import ensure_network_interactive, run_first_run_setup
+        from osagent.platform_info import HostOS
 
-        run_first_run_setup(
-            host=host,
-            fr=cfg.first_run,
-            force=bool(args.first_run),
-        )
+        if host == HostOS.LINUX and not args.skip_first_run:
+            ensure_network_interactive()
+        if not args.skip_first_run:
+            run_first_run_setup(
+                host=host,
+                fr=cfg.first_run,
+                force=bool(args.first_run),
+            )
 
     # --once with a deterministic intent: run the tool without starting an LLM
     # (useful for WSL smoke tests before llama-server is wired)
