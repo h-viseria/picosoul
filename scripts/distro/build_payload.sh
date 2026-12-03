@@ -153,8 +153,10 @@ mksquashfs "$WORK" "$OUT/$PAYLOAD_NAME" \
 
 SIZE="$(wc -c <"$OUT/$PAYLOAD_NAME" | tr -d ' ')"
 log "payload size bytes=$SIZE"
-if [[ "$SIZE" -lt 1000000 ]]; then
-  log "ERROR: payload only ${SIZE} bytes - vendor deps missing"
+# Thin vendor payload (agent + httpx) compresses to ~600–800KB; empty/broken is <<100KB.
+MIN_BYTES="${PICOSOUL_PAYLOAD_MIN_BYTES:-262144}"
+if [[ "$SIZE" -lt "$MIN_BYTES" ]]; then
+  log "ERROR: payload only ${SIZE} bytes (min ${MIN_BYTES}) - vendor deps missing"
   exit 1
 fi
 
