@@ -85,12 +85,15 @@ download_payload() {
     log "offline — will not download yet"
     return 1
   fi
-  log "downloading ${BASE_URL}/${PAYLOAD_NAME}"
+  log "downloading ${BASE_URL}/${PAYLOAD_NAME} (progress below)…"
   if command -v curl >/dev/null 2>&1; then
-    curl -fL --retry 3 -o "$partial" "${BASE_URL}/${PAYLOAD_NAME}" || return 1
-    curl -fL --retry 3 -o "$sum_partial" "${BASE_URL}/${PAYLOAD_NAME}.sha256" || return 1
+    # -# = progress bar so first launch does not look hung after the Wi‑Fi list
+    curl -fL --retry 3 --connect-timeout 20 -# -o "$partial" \
+      "${BASE_URL}/${PAYLOAD_NAME}" || return 1
+    curl -fL --retry 3 --connect-timeout 20 -o "$sum_partial" \
+      "${BASE_URL}/${PAYLOAD_NAME}.sha256" || return 1
   elif command -v wget >/dev/null 2>&1; then
-    wget -O "$partial" "${BASE_URL}/${PAYLOAD_NAME}" || return 1
+    wget --show-progress -O "$partial" "${BASE_URL}/${PAYLOAD_NAME}" || return 1
     wget -O "$sum_partial" "${BASE_URL}/${PAYLOAD_NAME}.sha256" || return 1
   else
     log "need curl or wget to download payload"
