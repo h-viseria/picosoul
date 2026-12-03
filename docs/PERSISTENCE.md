@@ -32,19 +32,31 @@ when no partition exists yet).
 
 ### Ventoy (data partition fills the whole stick)
 
-Typical Ventoy layout has **no unallocated space**, so a persistence *partition*
-cannot be created. PicoSoul instead:
+Typical Ventoy layout has **no unallocated space**, and while you are **booted from
+that same stick** Linux usually **cannot mount** the Ventoy data volume
+(`VentoyPart` / device busy). Live `picosoul-make-persistence` will fail — that is
+expected.
 
-1. Creates `/picosoul-persistence.img` on the Ventoy data volume (default 4 GiB)
-2. Writes `/ventoy/ventoy.json` mapping your PicoSoul ISO → that image
-3. Creates `PicoSoul/{payload,state,portable,models}` for soft copies
+**Recommended — create persistence from Windows** (USB plugged into your PC):
+
+```powershell
+cd C:\projects\os   # or your clone
+.\scripts\distro\setup_ventoy_persistence.ps1
+# optional: -Drive E -SizeMB 8192
+```
+
+That writes `picosoul-persistence.img` + `ventoy\ventoy.json` onto the Ventoy volume
+(needs **WSL** for `mkfs.ext4`).
+
+**Alternative — no WSL:** reinstall Ventoy with **reserved space** (e.g. 8192 MB) via
+Ventoy2Disk → Option → reserve space → install. Copy the PicoSoul ISO back, boot,
+then `sudo picosoul-make-persistence /dev/sdX` creates a normal ext4
+`persistence` partition in the free slot (no Ventoy mount required).
 
 Then:
 
-1. Reboot into Ventoy and boot the PicoSoul ISO (backend auto-selected)
+1. Reboot into Ventoy and boot the PicoSoul ISO (backend auto-selected if using the img)
 2. At GRUB choose **PicoSoul (persistence)**
-
-Override image size: `PICOSOUL_PERSIST_IMG_MB=8192 sudo picosoul-make-persistence /dev/sdX`
 
 ## What becomes durable
 
