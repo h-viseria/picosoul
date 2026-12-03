@@ -11,8 +11,9 @@ Agent code + venv are **not** in the ISO.
 
 ## Payload (`picosoul-payload.squashfs`)
 
-Built by `scripts/distro/build_payload.sh` from `src/`, `config/`, `requirements-payload.txt`.
+Built by `scripts/distro/build_payload.sh` → `src/` + relocatable `vendor/` (pip --target).
 Mounted at `/run/picosoul/payload`; cached at `/var/lib/picosoul/payload/`.
+Live ISO runs Bookworm `python3` with `PYTHONPATH=vendor:src` (not a CI venv).
 
 GGUF models are **not** packaged; downloaded on first launch to persistence.
 See `docs/PAYLOAD.md`.
