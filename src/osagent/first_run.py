@@ -196,15 +196,38 @@ def _offer_make_persistence() -> bool:
         "File Manager ~1–2 GB is normal until persistence exists.",
         flush=True,
     )
-    print(
-        "Ventoy sticks: creates a persistence image file (no free partition needed).",
-        flush=True,
-    )
-    if not _ask_yn("Create persistence on this USB now? (needs reboot)"):
-        print("  OK — later: sudo picosoul-make-persistence /dev/sdX && sudo reboot")
-        return False
 
     disks = _list_usb_disks()
+    ventoy_disks = [d for d in disks if _disk_looks_ventoy(d["name"])]
+    if ventoy_disks:
+        print("", flush=True)
+        print(
+            "  Ventoy detected. While booted from this stick the data volume",
+            flush=True,
+        )
+        print(
+            "  usually cannot be mounted (busy / VentoyPart) — live setup often fails.",
+            flush=True,
+        )
+        print("  Do this on Windows instead (USB plugged into your PC):", flush=True)
+        print(
+            "    .\\scripts\\distro\\setup_ventoy_persistence.ps1",
+            flush=True,
+        )
+        print("  Or reinstall Ventoy with 8 GB reserved space, then re-run here.", flush=True)
+        print(
+            "  Trying live setup anyway only works if free partition space exists.",
+            flush=True,
+        )
+        if not _ask_yn("Try live persistence setup anyway?"):
+            print("  OK — use the Windows script, then reboot into PicoSoul (persistence).")
+            return False
+    else:
+        if not _ask_yn("Create persistence on this USB now? (needs reboot)"):
+            print("  OK — later: sudo picosoul-make-persistence /dev/sdX && sudo reboot")
+            return False
+
+    # disks already fetched above for Ventoy detect
     disk = ""
     if not disks:
         print("  Could not auto-detect a USB disk. Showing lsblk:")
@@ -265,6 +288,10 @@ def _offer_make_persistence() -> bool:
     code = _run_persistence_helper(helper, disk)
     if code != 0:
         print(f"  Persistence helper exited with code {code}.")
+        if _disk_looks_ventoy(disk):
+            print("  Ventoy tip: open the Ventoy USB in File Manager (so it mounts),")
+            print("  then re-run:  sudo picosoul-make-persistence " + disk)
+            print("  Or: sudo modprobe exfat; sudo mount /dev/mapper/VentoyPart /mnt")
         print(f"  Try manually: sudo {helper} {disk}")
         return False
     print("  Persistence ready.")
