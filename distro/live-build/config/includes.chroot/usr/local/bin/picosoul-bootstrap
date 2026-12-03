@@ -2,6 +2,9 @@
 # Locate / download / mount PicoSoul agent payload (squashfs).
 # Persistent copy: /var/lib/picosoul/payload/picosoul-payload.squashfs
 # Mount point:     /run/picosoul/payload
+#
+# Payload layout: /opt/picosoul/{src,vendor,config} — run with live ISO python3
+# (NOT a CI venv; Ubuntu 3.12 venvs break on Bookworm 3.11).
 set -eu
 
 PAYLOAD_NAME="picosoul-payload.squashfs"
@@ -18,17 +21,16 @@ mkdir -p "$PAYLOAD_DIR" "$MOUNT_POINT" \
 chmod 1777 /var/lib/picosoul /var/lib/picosoul/models \
   /var/lib/picosoul/portable "$PAYLOAD_DIR" 2>/dev/null || true
 
-already_mounted() {
-  if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
-    [ -x "$AGENT_ROOT/venv/bin/python" ]
-    return $?
-  fi
-  return 1
+payload_imports_ok() {
+  [ -d "$AGENT_ROOT/src/osagent" ] || return 1
+  [ -d "$AGENT_ROOT/vendor" ] || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  PYTHONPATH="${AGENT_ROOT}/vendor:${AGENT_ROOT}/src" \
+    python3 -c "import httpx" >/dev/null 2>&1
 }
 
-payload_imports_ok() {
-  [ -x "$AGENT_ROOT/venv/bin/python" ] || return 1
-  PYTHONPATH="${AGENT_ROOT}/src" "$AGENT_ROOT/venv/bin/python" -c "import httpx" >/dev/null 2>&1
+already_mounted() {
+  mountpoint -q "$MOUNT_POINT" 2>/dev/null
 }
 
 online() {
@@ -46,7 +48,7 @@ if already_mounted; then
     log "payload already mounted at $MOUNT_POINT"
     exit 0
   fi
-  log "mounted payload missing httpx — remount/replace"
+  log "mounted payload cannot import httpx — remount/replace"
   if command -v sudo >/dev/null 2>&1; then
     sudo umount "$MOUNT_POINT" 2>/dev/null || true
   else
@@ -94,6 +96,13 @@ download_payload() {
     log "need curl or wget to download payload"
     return 1
   fi
+  # Reject tiny/broken artifacts from older bad builds
+  sz="$(wc -c <"$partial" | tr -d ' ')"
+  if [ "$sz" -lt 1000000 ]; then
+    log "ERROR: downloaded payload only ${sz} bytes (too small)"
+    rm -f "$partial" "$sum_partial"
+    return 1
+  fi
   if ! verify_sha256 "$partial" "$sum_partial"; then
     log "SHA256 mismatch — refusing to install payload"
     rm -f "$partial" "$sum_partial"
@@ -105,7 +114,7 @@ download_payload() {
     curl -fL --retry 2 -o "${PAYLOAD_DIR}/picosoul-payload.manifest.json" \
       "${BASE_URL}/picosoul-payload.manifest.json" 2>/dev/null || true
   fi
-  log "saved $dest"
+  log "saved $dest (${sz} bytes)"
 }
 
 LOCAL="$(find_local_payload || true)"
@@ -114,11 +123,10 @@ if [ -z "${LOCAL}" ]; then
   if command -v picosoul-ensure-network >/dev/null 2>&1; then
     picosoul-ensure-network || {
       log "ERROR: no payload and no network"
-      log "  Connect Wi‑Fi, or copy ${PAYLOAD_NAME} to ${PAYLOAD_DIR}/"
       exit 1
     }
   elif ! online; then
-    log "ERROR: offline and no picosoul-ensure-network helper"
+    log "ERROR: offline"
     exit 1
   fi
   download_payload "$PAYLOAD_FILE" || {
@@ -165,27 +173,26 @@ mount_payload "$LOCAL" || {
 }
 
 if ! payload_imports_ok; then
-  log "mounted payload is broken (missing httpx) — will replace"
+  log "mounted payload cannot import httpx — replace (old Ubuntu-venv build?)"
   if command -v sudo >/dev/null 2>&1; then
     sudo umount "$MOUNT_POINT" 2>/dev/null || true
   else
     umount "$MOUNT_POINT" 2>/dev/null || true
   fi
-  rm -f "$PAYLOAD_FILE" "${PAYLOAD_FILE}.sha256" "$LOCAL" 2>/dev/null || true
+  rm -f "$PAYLOAD_FILE" "${PAYLOAD_FILE}.sha256"
   if command -v picosoul-ensure-network >/dev/null 2>&1; then
     picosoul-ensure-network || true
   fi
   download_payload "$PAYLOAD_FILE" || {
-    log "ERROR: could not download a working payload"
+    log "ERROR: could not download a working payload — rebuild CI with vendor layout"
     exit 1
   }
   LOCAL="$PAYLOAD_FILE"
-  mount_payload "$LOCAL" || {
-    log "ERROR: mount failed after re-download"
-    exit 1
-  }
+  mount_payload "$LOCAL" || exit 1
   if ! payload_imports_ok; then
-    log "ERROR: fresh payload still missing httpx — rebuild/publish payload on CI"
+    log "ERROR: fresh payload still broken"
+    PYTHONPATH="${AGENT_ROOT}/vendor:${AGENT_ROOT}/src" python3 -c "import httpx" || true
+    ls -la "$AGENT_ROOT" "$AGENT_ROOT/vendor" 2>/dev/null | head -30 || true
     exit 1
   fi
 fi
