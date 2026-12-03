@@ -633,6 +633,139 @@ def _link_portable(bundle: BundleOffer, target: Path) -> Path:
     return dest
 
 
+def _desktop_dir() -> Path:
+    """User Desktop folder (create if missing)."""
+    for key in ("XDG_DESKTOP_DIR",):
+        raw = os.environ.get(key, "").strip()
+        if raw:
+            p = Path(raw)
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+    # user-dirs.dirs
+    ud = Path.home() / ".config" / "user-dirs.dirs"
+    if ud.is_file():
+        try:
+            for ln in ud.read_text(encoding="utf-8", errors="replace").splitlines():
+                if ln.startswith("XDG_DESKTOP_DIR="):
+                    val = ln.split("=", 1)[1].strip().strip('"').replace("$HOME", str(Path.home()))
+                    p = Path(val)
+                    p.mkdir(parents=True, exist_ok=True)
+                    return p
+        except OSError:
+            pass
+    p = Path.home() / "Desktop"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _icon_for_bundle(bundle: BundleOffer, exec_path: Path) -> str:
+    """Prefer a real icon file next to a portable app; else a theme icon name."""
+    parent = exec_path.parent
+    candidates: list[Path] = []
+    if bundle.id == "browser":
+        candidates.extend(
+            [
+                parent / "browser" / "chrome" / "icons" / "default" / "default128.png",
+                parent / "chrome" / "icons" / "default" / "default128.png",
+                parent / "browser" / "chrome" / "icons" / "default" / "default64.png",
+            ]
+        )
+    # AppImage often has no side icons — fall back to theme names
+    for c in candidates:
+        if c.is_file():
+            return str(c.resolve())
+    theme = {
+        "browser": "firefox",
+        "office": "libreoffice-writer",
+        "pdf": "evince",
+    }.get(bundle.id, bundle.link_name)
+    return theme
+
+
+def _install_desktop_launcher(bundle: BundleOffer, exec_cmd: str | Path) -> list[Path]:
+    """
+    Create .desktop launchers on ~/Desktop and in applications menu.
+    exec_cmd: absolute binary path or command name on PATH.
+    """
+    exe = Path(str(exec_cmd))
+    if exe.is_file():
+        exec_line = str(exe.resolve())
+        icon = _icon_for_bundle(bundle, exe)
+    else:
+        # PATH command (apt installs)
+        hit = which(str(exec_cmd)) or which(bundle.link_name)
+        if hit:
+            exec_line = hit
+            icon = _icon_for_bundle(bundle, Path(hit))
+        else:
+            exec_line = bundle.link_name
+            icon = {
+                "browser": "firefox",
+                "office": "libreoffice-writer",
+                "pdf": "evince",
+            }.get(bundle.id, bundle.link_name)
+
+    # Quote if path has spaces
+    if " " in exec_line:
+        exec_field = f'"{exec_line}"'
+    else:
+        exec_field = exec_line
+
+    safe_name = f"picosoul-{bundle.id}"
+    body = "\n".join(
+        [
+            "[Desktop Entry]",
+            "Type=Application",
+            f"Name={bundle.title.split('(')[0].strip()}",
+            f"Comment=PicoSoul — {bundle.title}",
+            f"Exec={exec_field}",
+            f"Icon={icon}",
+            "Terminal=false",
+            "Categories=Utility;",
+            "StartupNotify=true",
+            "",
+        ]
+    )
+
+    written: list[Path] = []
+    app_dir = Path.home() / ".local" / "share" / "applications"
+    desk_dir = _desktop_dir()
+    for folder, fname in (
+        (app_dir, f"{safe_name}.desktop"),
+        (desk_dir, f"{safe_name}.desktop"),
+    ):
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / fname
+            path.write_text(body, encoding="utf-8")
+            _make_executable(path)
+            # PCManFM / GNOME mark as trusted launcher
+            if which("gio"):
+                run_cmd(
+                    ["gio", "set", str(path), "metadata::trusted", "true"],
+                    timeout=5,
+                )
+            written.append(path)
+        except OSError as exc:
+            print(f"  (desktop launcher {folder}: {exc})")
+    return written
+
+
+def _ensure_desktop_for_bundle(bundle: BundleOffer, exec_hint: str | Path | None = None) -> None:
+    """Create desktop/menu icons after install or when app already present."""
+    target: str | Path
+    if exec_hint:
+        target = exec_hint
+    else:
+        existing = _already_present(bundle)
+        if not existing:
+            return
+        target = existing
+    paths = _install_desktop_launcher(bundle, target)
+    if paths:
+        print(f"  Desktop icon: {paths[-1]}")
+
+
 def _apt_prefix() -> list[str]:
     if hasattr(os, "geteuid") and os.geteuid() != 0 and which("sudo"):
         return ["sudo", "-n"]
@@ -1043,6 +1176,7 @@ def run_first_run_setup(
         if existing:
             print(f"• {bundle.title}: already available ({existing})")
             done[bundle.id] = {"via": "existing", "path": existing}
+            _ensure_desktop_for_bundle(bundle, existing)
             continue
 
         portable = _find_portable(bundle)
@@ -1053,6 +1187,7 @@ def run_first_run_setup(
                 try:
                     link = _link_portable(bundle, portable)
                     print(f"  Linked as {link}")
+                    _ensure_desktop_for_bundle(bundle, portable)
                     done[bundle.id] = {"via": "portable", "path": str(portable)}
                 except OSError as exc:
                     print(f"  Failed to link: {exc}")
@@ -1069,6 +1204,7 @@ def run_first_run_setup(
                     try:
                         link = _link_portable(bundle, got)
                         print(f"  Linked as {link}")
+                        _ensure_desktop_for_bundle(bundle, got)
                         done[bundle.id] = {"via": "portable_download", "path": str(got)}
                         continue
                     except OSError as exc:
@@ -1082,6 +1218,7 @@ def run_first_run_setup(
             if _ask_yn("  Download/install from Debian packages now?"):
                 if _apt_install(bundle.apt_packages):
                     done[bundle.id] = {"via": "apt", "packages": list(bundle.apt_packages)}
+                    _ensure_desktop_for_bundle(bundle)
                 else:
                     skipped[bundle.id] = {"reason": "apt_failed"}
             else:
@@ -1099,6 +1236,17 @@ def run_first_run_setup(
     state["done"] = done
     state["skipped"] = skipped
     _save_state(state)
+
+    # Always refresh desktop icons for anything we know is installed
+    for bundle in BUNDLES:
+        if bundle.id not in done and not _already_present(bundle):
+            continue
+        hint = None
+        info = done.get(bundle.id)
+        if isinstance(info, dict) and info.get("path"):
+            hint = str(info["path"])
+        _ensure_desktop_for_bundle(bundle, hint)
+
     print("")
     print("First-run setup finished. (Re-run prompts later with: picosoul-agent --first-run)")
     if not _persistence_active():
