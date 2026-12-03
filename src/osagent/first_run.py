@@ -1,11 +1,11 @@
 """Deterministic first-run setup (no LLM): browser / office / PDF.
 
-Order per app:
-  1) Already on PATH → skip
-  2) Portable on USB / persistence (AppImage or Firefox tarball) → offer link
-  3) apt packages → offer install (Linux + apt only)
+Browser: choose Firefox (portable / apt) or Brave (official apt).
+Other apps: portable USB bundle, then apt.
 
-Default answer is No for every prompt. State is saved so we do not re-ask
+Every successful install gets ~/Desktop + applications-menu icons.
+
+Default answer is No / skip. State is saved so we do not re-ask
 completed/skipped items unless --first-run is passed.
 """
 
@@ -49,11 +49,11 @@ class BundleOffer:
 BUNDLES: tuple[BundleOffer, ...] = (
     BundleOffer(
         id="browser",
-        title="Firefox browser",
-        check_bins=("firefox", "firefox-esr"),
-        apt_packages=("firefox-esr",),
+        title="Web browser",
+        check_bins=("firefox", "firefox-esr", "brave-browser", "brave"),
+        apt_packages=("firefox-esr",),  # Brave uses a separate official repo
         link_name="firefox",
-        portable_name_contains=("firefox",),
+        portable_name_contains=("firefox", "brave"),
         portable_suffixes=(".appimage",),
     ),
     BundleOffer(
@@ -658,11 +658,26 @@ def _desktop_dir() -> Path:
     return p
 
 
-def _icon_for_bundle(bundle: BundleOffer, exec_path: Path) -> str:
+def _browser_kind_from_path(path: str | Path) -> str:
+    low = str(path).lower()
+    if "brave" in low:
+        return "brave"
+    return "firefox"
+
+
+def _icon_for_bundle(
+    bundle: BundleOffer,
+    exec_path: Path,
+    *,
+    flavor: str | None = None,
+) -> str:
     """Prefer a real icon file next to a portable app; else a theme icon name."""
     parent = exec_path.parent
     candidates: list[Path] = []
-    if bundle.id == "browser":
+    kind = flavor or (
+        _browser_kind_from_path(exec_path) if bundle.id == "browser" else bundle.id
+    )
+    if kind in {"browser", "firefox"}:
         candidates.extend(
             [
                 parent / "browser" / "chrome" / "icons" / "default" / "default128.png",
@@ -670,58 +685,76 @@ def _icon_for_bundle(bundle: BundleOffer, exec_path: Path) -> str:
                 parent / "browser" / "chrome" / "icons" / "default" / "default64.png",
             ]
         )
-    # AppImage often has no side icons — fall back to theme names
     for c in candidates:
         if c.is_file():
             return str(c.resolve())
     theme = {
         "browser": "firefox",
+        "firefox": "firefox",
+        "brave": "brave-browser",
         "office": "libreoffice-writer",
         "pdf": "evince",
-    }.get(bundle.id, bundle.link_name)
+    }.get(kind, bundle.link_name)
     return theme
 
 
-def _install_desktop_launcher(bundle: BundleOffer, exec_cmd: str | Path) -> list[Path]:
+def _display_name_for_bundle(bundle: BundleOffer, *, flavor: str | None = None) -> str:
+    if bundle.id == "browser":
+        if (flavor or "") == "brave":
+            return "Brave"
+        return "Firefox"
+    return bundle.title.split("(")[0].strip()
+
+
+def _install_desktop_launcher(
+    bundle: BundleOffer,
+    exec_cmd: str | Path,
+    *,
+    flavor: str | None = None,
+    launcher_id: str | None = None,
+) -> list[Path]:
     """
     Create .desktop launchers on ~/Desktop and in applications menu.
     exec_cmd: absolute binary path or command name on PATH.
     """
+    if flavor is None and bundle.id == "browser":
+        flavor = _browser_kind_from_path(exec_cmd)
+
     exe = Path(str(exec_cmd))
     if exe.is_file():
         exec_line = str(exe.resolve())
-        icon = _icon_for_bundle(bundle, exe)
+        icon = _icon_for_bundle(bundle, exe, flavor=flavor)
     else:
-        # PATH command (apt installs)
         hit = which(str(exec_cmd)) or which(bundle.link_name)
+        if flavor == "brave":
+            hit = which("brave-browser") or which("brave") or hit
         if hit:
             exec_line = hit
-            icon = _icon_for_bundle(bundle, Path(hit))
+            icon = _icon_for_bundle(bundle, Path(hit), flavor=flavor)
         else:
-            exec_line = bundle.link_name
-            icon = {
-                "browser": "firefox",
-                "office": "libreoffice-writer",
-                "pdf": "evince",
-            }.get(bundle.id, bundle.link_name)
+            exec_line = "brave-browser" if flavor == "brave" else bundle.link_name
+            icon = _icon_for_bundle(bundle, Path(exec_line), flavor=flavor)
 
-    # Quote if path has spaces
     if " " in exec_line:
         exec_field = f'"{exec_line}"'
     else:
         exec_field = exec_line
 
-    safe_name = f"picosoul-{bundle.id}"
+    name = _display_name_for_bundle(bundle, flavor=flavor)
+    safe_name = launcher_id or (
+        f"picosoul-{flavor}" if bundle.id == "browser" and flavor else f"picosoul-{bundle.id}"
+    )
+    categories = "Network;WebBrowser;" if bundle.id == "browser" else "Utility;"
     body = "\n".join(
         [
             "[Desktop Entry]",
             "Type=Application",
-            f"Name={bundle.title.split('(')[0].strip()}",
-            f"Comment=PicoSoul — {bundle.title}",
+            f"Name={name}",
+            f"Comment=PicoSoul — {name}",
             f"Exec={exec_field}",
             f"Icon={icon}",
             "Terminal=false",
-            "Categories=Utility;",
+            f"Categories={categories}",
             "StartupNotify=true",
             "",
         ]
@@ -739,7 +772,6 @@ def _install_desktop_launcher(bundle: BundleOffer, exec_cmd: str | Path) -> list
             path = folder / fname
             path.write_text(body, encoding="utf-8")
             _make_executable(path)
-            # PCManFM / GNOME mark as trusted launcher
             if which("gio"):
                 run_cmd(
                     ["gio", "set", str(path), "metadata::trusted", "true"],
@@ -751,7 +783,12 @@ def _install_desktop_launcher(bundle: BundleOffer, exec_cmd: str | Path) -> list
     return written
 
 
-def _ensure_desktop_for_bundle(bundle: BundleOffer, exec_hint: str | Path | None = None) -> None:
+def _ensure_desktop_for_bundle(
+    bundle: BundleOffer,
+    exec_hint: str | Path | None = None,
+    *,
+    flavor: str | None = None,
+) -> None:
     """Create desktop/menu icons after install or when app already present."""
     target: str | Path
     if exec_hint:
@@ -761,7 +798,9 @@ def _ensure_desktop_for_bundle(bundle: BundleOffer, exec_hint: str | Path | None
         if not existing:
             return
         target = existing
-    paths = _install_desktop_launcher(bundle, target)
+    if flavor is None and bundle.id == "browser":
+        flavor = _browser_kind_from_path(target)
+    paths = _install_desktop_launcher(bundle, target, flavor=flavor)
     if paths:
         print(f"  Desktop icon: {paths[-1]}")
 
@@ -1121,6 +1160,165 @@ def _download_firefox_portable() -> Path | None:
     return binary
 
 
+def _install_brave() -> str | None:
+    """Add Brave's official apt repo and install brave-browser. Returns binary path."""
+    if package_manager() != "apt":
+        print("  apt not available — cannot install Brave.")
+        return None
+    if not _network_ready():
+        _hint_connect_network()
+        return None
+    if not _persistence_active():
+        print("  Warning: no persistence — Brave repo + package may reset on reboot.")
+        if not _ask_yn("  Continue Brave install anyway (ephemeral)?"):
+            return None
+    prefix = _apt_prefix()
+    keyring = Path("/usr/share/keyrings/brave-browser-archive-keyring.gpg")
+    sources = Path("/etc/apt/sources.list.d/brave-browser-release.sources")
+    print("  Adding Brave apt repository…")
+    # Keyring
+    if not keyring.is_file():
+        tmp = Path("/tmp/brave-browser-archive-keyring.gpg")
+        code, out, err = run_cmd(
+            [
+                "curl",
+                "-fsSLo",
+                str(tmp),
+                "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg",
+            ],
+            timeout=120,
+        )
+        if code != 0 or not tmp.is_file():
+            print(f"  Failed to download Brave keyring: {(err or out)[:300]}")
+            return None
+        run_cmd([*prefix, "install", "-m", "0644", str(tmp), str(keyring)], timeout=30)
+    # Sources (DEB822)
+    src_body = (
+        "Types: deb\n"
+        "URIs: https://brave-browser-apt-release.s3.brave.com\n"
+        "Suites: stable\n"
+        "Components: main\n"
+        "Architectures: amd64 arm64\n"
+        "Signed-By: /usr/share/keyrings/brave-browser-archive-keyring.gpg\n"
+    )
+    tmp_src = Path("/tmp/brave-browser-release.sources")
+    try:
+        tmp_src.write_text(src_body, encoding="utf-8")
+    except OSError as exc:
+        print(f"  Could not write sources file: {exc}")
+        return None
+    run_cmd([*prefix, "install", "-m", "0644", str(tmp_src), str(sources)], timeout=30)
+    if not _apt_install(("brave-browser",)):
+        return None
+    hit = which("brave-browser") or which("brave")
+    if not hit:
+        print("  brave-browser installed but not on PATH yet.")
+        return "/usr/bin/brave-browser"
+    return hit
+
+
+def _ask_menu(prompt: str, options: list[tuple[str, str]]) -> str | None:
+    """options: (id, label). Returns id or None if skip/empty."""
+    print(prompt)
+    for i, (_oid, label) in enumerate(options, 1):
+        print(f"   {i}  {label}")
+    print("   0  Skip")
+    if not sys.stdin.isatty():
+        return None
+    try:
+        raw = input("  Enter number [0=skip]: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return None
+    if not raw or raw == "0":
+        return None
+    if raw.isdigit() and 1 <= int(raw) <= len(options):
+        return options[int(raw) - 1][0]
+    return None
+
+
+def _offer_browser(bundle: BundleOffer) -> dict[str, Any] | None:
+    """
+    Offer Firefox (portable / apt) or Brave. Returns done-info dict or None if skipped.
+    Always creates desktop icons on success.
+    """
+    existing = _already_present(bundle)
+    if existing:
+        flavor = _browser_kind_from_path(existing)
+        print(f"• Browser: already available ({existing})")
+        _ensure_desktop_for_bundle(bundle, existing, flavor=flavor)
+        return {"via": "existing", "path": existing, "flavor": flavor}
+
+    portable = _find_portable(bundle)
+    options: list[tuple[str, str]] = []
+    if portable and "brave" not in portable.name.lower():
+        options.append(("firefox_portable_usb", f"Firefox portable on USB ({portable.name})"))
+    options.append(("firefox_portable_dl", "Firefox (download portable tarball)"))
+    if package_manager() == "apt":
+        options.append(("firefox_apt", "Firefox ESR (Debian apt)"))
+        options.append(("brave_apt", "Brave (official apt — Chromium-based, often snappier)"))
+    if portable and "brave" in portable.name.lower():
+        options.insert(0, ("brave_portable", f"Brave portable on USB ({portable.name})"))
+
+    print("• Web browser")
+    choice = _ask_menu("  Choose a browser to install:", options)
+    if not choice:
+        return None
+
+    if choice == "firefox_portable_usb" and portable:
+        try:
+            link = _link_portable(bundle, portable)
+            print(f"  Linked as {link}")
+            _ensure_desktop_for_bundle(bundle, portable, flavor="firefox")
+            return {"via": "portable", "path": str(portable), "flavor": "firefox"}
+        except OSError as exc:
+            print(f"  Failed to link: {exc}")
+            return None
+
+    if choice == "brave_portable" and portable:
+        try:
+            dest = _bin_dir() / "brave-browser"
+            if dest.is_symlink() or dest.exists():
+                dest.unlink()
+            _make_executable(portable)
+            dest.symlink_to(portable.resolve())
+            print(f"  Linked as {dest}")
+            _ensure_desktop_for_bundle(bundle, portable, flavor="brave")
+            return {"via": "portable", "path": str(portable), "flavor": "brave"}
+        except OSError as exc:
+            print(f"  Failed to link: {exc}")
+            return None
+
+    if choice == "firefox_portable_dl":
+        got = _download_firefox_portable()
+        if not got:
+            return None
+        try:
+            link = _link_portable(bundle, got)
+            print(f"  Linked as {link}")
+            _ensure_desktop_for_bundle(bundle, got, flavor="firefox")
+            return {"via": "portable_download", "path": str(got), "flavor": "firefox"}
+        except OSError as exc:
+            print(f"  Link failed: {exc}")
+            return None
+
+    if choice == "firefox_apt":
+        if _apt_install(("firefox-esr",)):
+            hit = which("firefox-esr") or which("firefox") or "firefox-esr"
+            _ensure_desktop_for_bundle(bundle, hit, flavor="firefox")
+            return {"via": "apt", "packages": ["firefox-esr"], "flavor": "firefox", "path": hit}
+        return None
+
+    if choice == "brave_apt":
+        hit = _install_brave()
+        if hit:
+            _ensure_desktop_for_bundle(bundle, hit, flavor="brave")
+            return {"via": "brave_apt", "packages": ["brave-browser"], "flavor": "brave", "path": hit}
+        return None
+
+    return None
+
+
 def _bundle_enabled(bundle: BundleOffer, fr: FirstRunConfig) -> bool:
     if bundle.id == "browser":
         return fr.ask_browser
@@ -1172,6 +1370,15 @@ def run_first_run_setup(
         if not force and (bundle.id in done or bundle.id in skipped):
             continue
 
+        # Browser: Firefox or Brave (icons always created on success)
+        if bundle.id == "browser":
+            result = _offer_browser(bundle)
+            if result:
+                done[bundle.id] = result
+            else:
+                skipped[bundle.id] = {"reason": "declined"}
+            continue
+
         existing = _already_present(bundle)
         if existing:
             print(f"• {bundle.title}: already available ({existing})")
@@ -1193,24 +1400,6 @@ def run_first_run_setup(
                     print(f"  Failed to link: {exc}")
                 continue
             # declined portable — fall through
-
-        # Browser: offer durable Mozilla tarball before apt (survives on USB/persistence)
-        if bundle.id == "browser" and not portable:
-            print(f"• {bundle.title}")
-            print("  Download portable Firefox into persistence/USB (keeps installer + app)?")
-            if _ask_yn("  Download portable Firefox now?"):
-                got = _download_firefox_portable()
-                if got:
-                    try:
-                        link = _link_portable(bundle, got)
-                        print(f"  Linked as {link}")
-                        _ensure_desktop_for_bundle(bundle, got)
-                        done[bundle.id] = {"via": "portable_download", "path": str(got)}
-                        continue
-                    except OSError as exc:
-                        print(f"  Linked failed: {exc}")
-                else:
-                    skipped[bundle.id] = {"reason": "download_failed"}
 
         if bundle.apt_packages and package_manager() == "apt":
             print(f"• {bundle.title}")
@@ -1242,10 +1431,13 @@ def run_first_run_setup(
         if bundle.id not in done and not _already_present(bundle):
             continue
         hint = None
+        flavor = None
         info = done.get(bundle.id)
-        if isinstance(info, dict) and info.get("path"):
-            hint = str(info["path"])
-        _ensure_desktop_for_bundle(bundle, hint)
+        if isinstance(info, dict):
+            if info.get("path"):
+                hint = str(info["path"])
+            flavor = info.get("flavor") if isinstance(info.get("flavor"), str) else None
+        _ensure_desktop_for_bundle(bundle, hint, flavor=flavor)
 
     print("")
     print("First-run setup finished. (Re-run prompts later with: picosoul-agent --first-run)")
