@@ -1,32 +1,56 @@
+# PicoSoul GRUB — blue desktop, light menu text, WHITE selection (readable)
+desktop-color: "#1565C0"
 title-color: "#ffffff"
-title-font: "DejaVu Sans Bold 16"
+title-font: "DejaVu Sans Bold 20"
 title-text: "PicoSoul"
 message-font: "Unifont Regular 16"
 terminal-font: "Unifont Regular 16"
 
 + label {
-	top = 100%-50
+	top = 16%
+	left = 0
+	width = 100%
+	height = 30
+	text = "PicoSoul"
+	align = "center"
+	color = "#ffffff"
+	font = "DejaVu Sans Bold 24"
+}
+
++ label {
+	top = 16%+34
+	left = 0
+	width = 100%
+	height = 20
+	text = "At your service"
+	align = "center"
+	color = "#BBDEFB"
+	font = "DejaVu Sans Regular 14"
+}
+
++ label {
+	top = 100%-40
 	left = 0
 	width = 100%
 	height = 20
 	text = "@KEYMAP_SHORT@"
 	align = "center"
-	color = "#ffffff"
-	font = "DejaVu Sans Bold 14"
+	color = "#E3F2FD"
+	font = "DejaVu Sans Bold 12"
 }
 
 + boot_menu {
-	left = 10%
-	width = 80%
-	top = 40%
-	height = 50%-80
-	item_color = "#a8a8a8"
-	item_font = "DejaVu Sans Bold 14"
-	selected_item_color= "#ffffff"
-	selected_item_font = "DejaVu Sans Bold 14"
-	item_height = 16
-	item_padding = 0
-	item_spacing = 4
+	left = 15%
+	width = 70%
+	top = 38%
+	height = 40%
+	item_color = "#BBDEFB"
+	item_font = "DejaVu Sans Bold 16"
+	selected_item_color = "#ffffff"
+	selected_item_font = "DejaVu Sans Bold 16"
+	item_height = 28
+	item_padding = 6
+	item_spacing = 10
 	icon_width = 0
 	icon_height = 0
 	item_icon_space = 0
@@ -34,14 +58,14 @@ terminal-font: "Unifont Regular 16"
 
 + progress_bar {
 	id = "__timeout__"
-	left = 15%
-	top = 100%-80
-	height = 16
-	width = 70%
-	font = "DejaVu Sans Regular 14"
-	text_color = "#000000"
+	left = 20%
+	top = 100%-72
+	height = 18
+	width = 60%
+	font = "DejaVu Sans Regular 12"
+	text_color = "#ffffff"
 	fg_color = "#ffffff"
-	bg_color = "#a8a8a8"
-	border_color = "#ffffff"
+	bg_color = "#0D47A1"
+	border_color = "#BBDEFB"
 	text = "@TIMEOUT_NOTIFICATION_LONG@"
 }
