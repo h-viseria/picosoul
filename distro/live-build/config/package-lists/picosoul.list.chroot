@@ -17,6 +17,8 @@ curl
 rsync
 parted
 e2fsprogs
+# Ventoy data partition is usually exFAT (persistence image lives there)
+exfatprogs
 
 
 # desktop (avoid xserver-xorg-video-all / input-all — they pull every driver)
