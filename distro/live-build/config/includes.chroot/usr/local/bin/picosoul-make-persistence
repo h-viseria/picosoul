@@ -1,16 +1,21 @@
 #!/bin/sh
-# Create a Debian live "persistence" partition on free USB space.
-# Usage (from the live session or another Linux):
+# Create Debian live persistence for PicoSoul USB.
+#
+# Modes:
+#   1) Free partition space on the stick → ext4 partition LABEL=persistence
+#   2) Ventoy (data partition fills the disk) → persistence.img on Ventoy + ventoy.json
+#
+# Usage:
 #   sudo picosoul-make-persistence /dev/sdX
 #   sudo reboot
-#
-# After reboot with "persistence" on the kernel cmdline (default in PicoSoul),
-# /home, apt installs, Wi‑Fi configs, and /var/lib/picosoul survive.
+# Then choose: PicoSoul (persistence)
 set -eu
 
 DISK="${1:-}"
+IMG_SIZE_MB="${PICOSOUL_PERSIST_IMG_MB:-4096}"
+
 if [ -z "$DISK" ] || [ ! -b "$DISK" ]; then
-  echo "Usage: sudo $0 /dev/sdX   (whole disk that holds the live ISO)"
+  echo "Usage: sudo $0 /dev/sdX   (whole disk that holds the live ISO / Ventoy)"
   echo "Example: lsblk ; sudo $0 /dev/sdb"
   exit 1
 fi
@@ -27,59 +32,224 @@ esac
 echo "Disk layout before:"
 lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK" || true
 
-# Prefer parted free space → new partition
 if ! command -v parted >/dev/null 2>&1; then
   echo "Need parted. Install: sudo apt-get install -y parted"
   exit 1
 fi
 
-# Create partition in remaining free space (ext4, label persistence)
-parted -s "$DISK" ---pretend-input-tty <<EOF || true
-unit MiB
-print free
-EOF
-
-FREE_LINE="$(parted -s "$DISK" unit MiB print free | awk '/Free Space/ {line=$0} END{print line}')"
-if [ -z "$FREE_LINE" ]; then
-  echo "No free space reported on $DISK. Shrink/repartition first, or use a larger stick."
-  exit 1
-fi
-
-START="$(echo "$FREE_LINE" | awk '{gsub(/MiB/,"",$1); print $1}')"
-END="$(echo "$FREE_LINE" | awk '{gsub(/MiB/,"",$2); print $2}')"
-# Skip tiny scraps (< 256 MiB)
-awk "BEGIN{exit !(($END - $START) >= 256)}" || {
-  echo "Free space too small (${START}–${END} MiB). Need ≥256 MiB."
-  exit 1
+is_ventoy_disk() {
+  lsblk -lnpo LABEL "$DISK" 2>/dev/null | grep -qi '^Ventoy$' && return 0
+  lsblk -lnpo LABEL,FSTYPE "$DISK" 2>/dev/null | grep -qi 'ventoy' && return 0
+  return 1
 }
 
-echo "Creating persistence partition ${START}MiB–${END}MiB on $DISK …"
-parted -s "$DISK" mkpart primary ext4 "${START}MiB" "${END}MiB"
-partprobe "$DISK" 2>/dev/null || true
-sleep 2
+ventoy_data_part() {
+  # Prefer partition labeled Ventoy (exfat/fat data partition).
+  lsblk -lnpo NAME,LABEL "$DISK" 2>/dev/null | awk 'tolower($2)=="ventoy"{print $1; exit}'
+}
 
-# Newest partition on this disk
-PART="$(lsblk -lnpo NAME,TYPE "$DISK" | awk '$2=="part"{print $1}' | tail -1)"
-if [ -z "$PART" ] || [ ! -b "$PART" ]; then
-  echo "Could not find new partition on $DISK"
-  exit 1
+find_mount_for() {
+  part="$1"
+  findmnt -n -o TARGET "$part" 2>/dev/null | head -1 || true
+}
+
+mount_ventoy() {
+  PART="$1"
+  MNT="$(find_mount_for "$PART")"
+  if [ -n "$MNT" ] && [ -d "$MNT" ]; then
+    echo "$MNT"
+    return 0
+  fi
+  MNT="$(mktemp -d /mnt/picosoul-ventoy.XXXXXX)"
+  if mount "$PART" "$MNT" 2>/dev/null || mount -t exfat "$PART" "$MNT" 2>/dev/null || mount -t vfat "$PART" "$MNT" 2>/dev/null; then
+    echo "$MNT"
+    return 0
+  fi
+  rmdir "$MNT" 2>/dev/null || true
+  return 1
+}
+
+write_persistence_fs() {
+  # Format loop/block device $1 as ext4 LABEL=persistence with persistence.conf
+  DEV="$1"
+  mkfs.ext4 -F -L persistence "$DEV"
+  TMP="$(mktemp -d)"
+  mount "$DEV" "$TMP"
+  printf '%s\n' '/ union' >"$TMP/persistence.conf"
+  sync
+  umount "$TMP"
+  rmdir "$TMP"
+}
+
+merge_ventoy_json() {
+  # Args: ventoy_json_path, iso_pattern, backend_path_relative
+  JSON="$1"
+  IMAGE="$2"
+  BACKEND="$3"
+  python3 - "$JSON" "$IMAGE" "$BACKEND" <<'PY'
+import json, sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+image = sys.argv[2]
+backend = sys.argv[3]
+data = {}
+if path.is_file():
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        data = {}
+if not isinstance(data, dict):
+    data = {}
+entries = data.get("persistence")
+if not isinstance(entries, list):
+    entries = []
+# Replace existing mapping for same image pattern
+kept = []
+for e in entries:
+    if isinstance(e, dict) and str(e.get("image") or "") == image:
+        continue
+    kept.append(e)
+kept.append({
+    "image": image,
+    "backend": backend,
+    "autosel": 1,
+    "timeout": 5,
+})
+data["persistence"] = kept
+path.parent.mkdir(parents=True, exist_ok=True)
+path.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
+print(f"Updated {path}")
+PY
+}
+
+create_partition_persistence() {
+  FREE_LINE="$(parted -s "$DISK" unit MiB print free | awk '/Free Space/ {line=$0} END{print line}')"
+  if [ -z "$FREE_LINE" ]; then
+    return 1
+  fi
+  START="$(echo "$FREE_LINE" | awk '{gsub(/MiB/,"",$1); print $1}')"
+  END="$(echo "$FREE_LINE" | awk '{gsub(/MiB/,"",$2); print $2}')"
+  awk "BEGIN{exit !(($END - $START) >= 256)}" || return 1
+
+  echo "Creating persistence partition ${START}MiB–${END}MiB on $DISK …"
+  parted -s "$DISK" mkpart primary ext4 "${START}MiB" "${END}MiB"
+  partprobe "$DISK" 2>/dev/null || true
+  sleep 2
+  PART="$(lsblk -lnpo NAME,TYPE "$DISK" | awk '$2=="part"{print $1}' | tail -1)"
+  if [ -z "$PART" ] || [ ! -b "$PART" ]; then
+    echo "Could not find new partition on $DISK"
+    exit 1
+  fi
+  echo "Formatting $PART (LABEL=persistence) …"
+  write_persistence_fs "$PART"
+  echo ""
+  echo "OK: persistence partition ready on $PART"
+  echo "Reboot and choose:  PicoSoul (persistence)"
+  return 0
+}
+
+create_ventoy_persistence() {
+  PART="$(ventoy_data_part)"
+  if [ -z "$PART" ] || [ ! -b "$PART" ]; then
+    echo "Ventoy disk detected but no Ventoy data partition found."
+    return 1
+  fi
+
+  echo "Ventoy detected on $PART — no free partition slots; using a persistence image file."
+  VROOT="$(mount_ventoy "$PART")" || {
+    echo "Could not mount Ventoy data partition $PART"
+    return 1
+  }
+  OWNED_MOUNT=0
+  case "$VROOT" in
+    /mnt/picosoul-ventoy.*) OWNED_MOUNT=1 ;;
+  esac
+
+  # Pick ISO path for ventoy.json (prefer PicoSoul*, else first .iso)
+  ISO_REL=""
+  for cand in \
+    "$VROOT"/picosoul*.iso \
+    "$VROOT"/PicoSoul*.iso \
+    "$VROOT"/*.iso \
+    "$VROOT"/ISO/picosoul*.iso \
+    "$VROOT"/ISO/*.iso
+  do
+    [ -f "$cand" ] || continue
+    ISO_REL="/${cand#"$VROOT"/}"
+    break
+  done
+  if [ -z "$ISO_REL" ]; then
+    ISO_REL="/picosoul*.iso"
+    echo "No ISO filename found on Ventoy — using fuzzy pattern $ISO_REL"
+  else
+    echo "Mapping persistence to ISO: $ISO_REL"
+  fi
+
+  IMG_REL="/picosoul-persistence.img"
+  IMG_PATH="$VROOT$IMG_REL"
+  if [ -f "$IMG_PATH" ]; then
+    echo "Existing $IMG_REL found — reusing (delete it first to recreate)."
+  else
+    echo "Creating ${IMG_SIZE_MB} MiB persistence image at $IMG_REL (this can take a few minutes)…"
+    # Prefer fallocate; fall back to dd. Avoid sparse files on exFAT (often unsupported).
+    if command -v fallocate >/dev/null 2>&1; then
+      fallocate -l "${IMG_SIZE_MB}M" "$IMG_PATH" || {
+        echo "fallocate failed — trying dd…"
+        dd if=/dev/zero of="$IMG_PATH" bs=1M count="$IMG_SIZE_MB" status=progress
+      }
+    else
+      dd if=/dev/zero of="$IMG_PATH" bs=1M count="$IMG_SIZE_MB" status=progress
+    fi
+    if ! command -v losetup >/dev/null 2>&1; then
+      echo "Need losetup (util-linux) to format the image."
+      rm -f "$IMG_PATH"
+      [ "$OWNED_MOUNT" = 1 ] && umount "$VROOT" && rmdir "$VROOT" || true
+      return 1
+    fi
+    LOOP="$(losetup -f --show "$IMG_PATH")"
+    write_persistence_fs "$LOOP"
+    losetup -d "$LOOP"
+    sync
+  fi
+
+  mkdir -p "$VROOT/ventoy"
+  merge_ventoy_json "$VROOT/ventoy/ventoy.json" "$ISO_REL" "$IMG_REL"
+
+  # Soft tree for payload/state mirrors (works even before overlay mounts)
+  mkdir -p "$VROOT/PicoSoul/payload" "$VROOT/PicoSoul/state" "$VROOT/PicoSoul/portable" "$VROOT/PicoSoul/models"
+
+  sync
+  if [ "$OWNED_MOUNT" = 1 ]; then
+    umount "$VROOT" || true
+    rmdir "$VROOT" 2>/dev/null || true
+  fi
+
+  echo ""
+  echo "OK: Ventoy persistence image ready ($IMG_REL, ${IMG_SIZE_MB} MiB)"
+  echo "Next:"
+  echo "  1) sudo reboot"
+  echo "  2) In Ventoy, boot the PicoSoul ISO (persistence backend auto-selected)"
+  echo "  3) At GRUB choose:  PicoSoul (persistence)"
+  echo "Keeps: Wi‑Fi, apt apps, payload, models under /var/lib/picosoul"
+}
+
+# Prefer real free partition space when available
+if create_partition_persistence; then
+  echo ""
+  lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK"
+  exit 0
 fi
 
-echo "Formatting $PART (LABEL=persistence) …"
-mkfs.ext4 -F -L persistence "$PART"
+if is_ventoy_disk; then
+  create_ventoy_persistence || exit 1
+  echo ""
+  lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK"
+  exit 0
+fi
 
-MNT="$(mktemp -d)"
-mount "$PART" "$MNT"
-# Full overlay — keeps apt, home, NM wifi, agent state
-printf '%s\n' '/ union' >"$MNT/persistence.conf"
-sync
-umount "$MNT"
-rmdir "$MNT"
-
-echo ""
-echo "OK: persistence partition ready on $PART"
-echo "Reboot and choose:  PicoSoul (persistence)"
-echo "  (default menu entry skips persistence to avoid first-boot mount noise)"
-echo "Keeps: Wi‑Fi, apt apps, payload, models under /var/lib/picosoul"
-echo ""
-lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK"
+echo "No free space ≥256 MiB on $DISK, and Ventoy was not detected."
+echo "Options:"
+echo "  • Reinstall Ventoy with reserved space at the end, then re-run this"
+echo "  • Or flash the PicoSoul ISO with Rufus (DD) so free space can become a partition"
+exit 1
