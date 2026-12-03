@@ -22,15 +22,16 @@ Persistence copy (optional): `/var/lib/picosoul/portable/`
 
 ## What gets offered
 
-| Step | Portable | apt fallback |
-|------|----------|--------------|
-| Browser | `*Firefox*.AppImage` or `firefox/firefox` tarball binary | `firefox-esr` |
-| Office | `*LibreOffice*.AppImage` | `libreoffice-writer` `libreoffice-calc` `libreoffice-impress` `libreoffice-gtk3` |
-| PDF | — | `evince` |
+| Step | Options |
+|------|---------|
+| Browser | **Firefox** portable tarball / USB AppImage / `firefox-esr` apt, **or Brave** via official apt repo |
+| Office | `*LibreOffice*.AppImage` or apt (`libreoffice-writer` …) |
+| PDF | apt `evince` |
 
-Portable hits are symlinked into `~/.local/bin` (`firefox`, `libreoffice`).
-The agent also writes desktop launchers to `~/Desktop/` and
-`~/.local/share/applications/` (shown via PCManFM desktop on IceWM).
+First-run asks which browser (Firefox vs Brave). Every successful app install
+gets a desktop + applications-menu launcher (`~/Desktop/picosoul-*.desktop`).
+
+Portable hits are symlinked into `~/.local/bin` (`firefox`, `libreoffice`, …).
 
 Re-create icons for apps already installed:
 
