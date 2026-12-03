@@ -43,28 +43,154 @@ is_ventoy_disk() {
   return 1
 }
 
-ventoy_data_part() {
-  # Prefer partition labeled Ventoy (exfat/fat data partition).
-  lsblk -lnpo NAME,LABEL "$DISK" 2>/dev/null | awk 'tolower($2)=="ventoy"{print $1; exit}'
+# Candidate block devices for the Ventoy *data* volume (order matters).
+# When booted from Ventoy, sdb1 is often busy behind dm "VentoyPart".
+ventoy_block_devs() {
+  # 1) Already-known by-label symlink
+  if [ -b /dev/disk/by-label/Ventoy ]; then
+    readlink -f /dev/disk/by-label/Ventoy 2>/dev/null || echo /dev/disk/by-label/Ventoy
+  fi
+  # 2) Device-mapper nodes Ventoy creates (preferred while live-booted)
+  for m in /dev/mapper/VentoyPart /dev/mapper/ventoy* /dev/mapper/Ventoy*; do
+    [ -b "$m" ] || continue
+    readlink -f "$m" 2>/dev/null || echo "$m"
+  done
+  # 3) Everything under this disk labeled Ventoy (mapper children show up in lsblk)
+  lsblk -lnpo NAME,LABEL,TYPE "$DISK" 2>/dev/null | awk '
+    tolower($2)=="ventoy" { print $1 }
+  '
+  # 4) First exfat/vfat partition on the disk
+  lsblk -lnpo NAME,FSTYPE,TYPE "$DISK" 2>/dev/null | awk '
+    $3=="part" && ($2=="exfat" || $2=="vfat") { print $1; exit }
+  '
 }
 
 find_mount_for() {
   part="$1"
-  findmnt -n -o TARGET "$part" 2>/dev/null | head -1 || true
+  # Direct source match
+  findmnt -n -o TARGET "$part" 2>/dev/null | head -1 && return 0
+  # LABEL=Ventoy (any device)
+  findmnt -n -o TARGET -S LABEL=Ventoy 2>/dev/null | head -1 && return 0
+  # lsblk MOUNTPOINT for this name
+  lsblk -lnpo NAME,MOUNTPOINT "$part" 2>/dev/null | awk 'NF>=2 && $2!=""{print $2; exit}'
+  return 0
+}
+
+# Directories that already look like a Ventoy data root (ISO + optional ventoy/)
+find_ventoy_mount_existing() {
+  t="$(findmnt -n -o TARGET -S LABEL=Ventoy 2>/dev/null | head -1 || true)"
+  if [ -n "$t" ] && [ -d "$t" ]; then
+    echo "$t"
+    return 0
+  fi
+  # Common automount / live paths
+  for t in \
+    /run/media/*/* \
+    /media/*/* \
+    /media/* \
+    /mnt/* \
+    /run/live/medium \
+    /lib/live/mount/medium \
+    /ventoy
+  do
+    [ -d "$t" ] || continue
+    if ls "$t"/*.iso >/dev/null 2>&1 || [ -d "$t/ventoy" ] || [ -d "$t/Ventoy" ]; then
+      echo "$t"
+      return 0
+    fi
+  done
+  return 1
+}
+
+try_mount_dev() {
+  DEV="$1"
+  MNT="$2"
+  ERRF="${TMPDIR:-/tmp}/picosoul-mount.err"
+  modprobe exfat 2>/dev/null || true
+  modprobe fuse 2>/dev/null || true
+
+  if mount "$DEV" "$MNT" >"$ERRF" 2>&1; then return 0; fi
+  if mount -t exfat "$DEV" "$MNT" >"$ERRF" 2>&1; then return 0; fi
+  if mount -t exfat -o rw,uid=0,gid=0 "$DEV" "$MNT" >"$ERRF" 2>&1; then return 0; fi
+  if mount -t vfat "$DEV" "$MNT" >"$ERRF" 2>&1; then return 0; fi
+  if command -v mount.exfat-fuse >/dev/null 2>&1; then
+    if mount.exfat-fuse "$DEV" "$MNT" >"$ERRF" 2>&1; then return 0; fi
+  fi
+  if command -v udisksctl >/dev/null 2>&1; then
+    # udisks returns "Mounted ... at `path`."
+    OUT="$(udisksctl mount -b "$DEV" 2>"$ERRF" || true)"
+    UPATH="$(echo "$OUT" | sed -n 's/.* at \(.*\)\.$/\1/p' | tr -d '`')"
+    if [ -n "$UPATH" ] && [ -d "$UPATH" ]; then
+      # Bind into our expected mountpoint for consistent cleanup ownership
+      mount --bind "$UPATH" "$MNT" >"$ERRF" 2>&1 && return 0
+      # Or just use udisks path (caller treats non-/mnt/picosoul as not owned)
+      echo "$UPATH" >"${MNT}.udisks_path"
+      return 0
+    fi
+  fi
+  return 1
 }
 
 mount_ventoy() {
-  PART="$1"
-  MNT="$(find_mount_for "$PART")"
-  if [ -n "$MNT" ] && [ -d "$MNT" ]; then
-    echo "$MNT"
+  # Prefer an already-mounted Ventoy volume (typical when File Manager opened it)
+  EXISTING="$(find_ventoy_mount_existing || true)"
+  if [ -n "$EXISTING" ]; then
+    echo "Using already-mounted Ventoy at $EXISTING" >&2
+    echo "$EXISTING"
     return 0
   fi
+
+  mkdir -p /mnt
   MNT="$(mktemp -d /mnt/picosoul-ventoy.XXXXXX)"
-  if mount "$PART" "$MNT" 2>/dev/null || mount -t exfat "$PART" "$MNT" 2>/dev/null || mount -t vfat "$PART" "$MNT" 2>/dev/null; then
-    echo "$MNT"
-    return 0
+  LAST_ERR=""
+  # Unique device list
+  DEVS="$(ventoy_block_devs | awk 'NF && !seen[$0]++')"
+  if [ -z "$DEVS" ]; then
+    echo "No Ventoy block devices found under $DISK" >&2
+    rmdir "$MNT" 2>/dev/null || true
+    return 1
   fi
+  echo "Trying Ventoy block devices:" >&2
+  echo "$DEVS" | sed 's/^/  /' >&2
+
+  OLDIFS="$IFS"
+  IFS='
+'
+  for DEV in $DEVS; do
+    IFS="$OLDIFS"
+    DEV="$(echo "$DEV" | tr -d '\r')"
+    [ -n "$DEV" ] || continue
+    [ -b "$DEV" ] || [ -e "$DEV" ] || continue
+    ALREADY="$(findmnt -n -o TARGET "$DEV" 2>/dev/null | head -1 || true)"
+    if [ -n "$ALREADY" ] && [ -d "$ALREADY" ]; then
+      echo "Already mounted: $DEV -> $ALREADY" >&2
+      rmdir "$MNT" 2>/dev/null || true
+      echo "$ALREADY"
+      return 0
+    fi
+    echo "Mounting $DEV …" >&2
+    if try_mount_dev "$DEV" "$MNT"; then
+      if [ -f "${MNT}.udisks_path" ]; then
+        UPATH="$(cat "${MNT}.udisks_path")"
+        rm -f "${MNT}.udisks_path"
+        rmdir "$MNT" 2>/dev/null || true
+        echo "$UPATH"
+        return 0
+      fi
+      echo "$MNT"
+      return 0
+    fi
+    LAST_ERR="$(cat "${TMPDIR:-/tmp}/picosoul-mount.err" 2>/dev/null || true)"
+    echo "  failed: ${LAST_ERR:-unknown}" >&2
+  done
+  IFS="$OLDIFS"
+
+  echo "Could not mount Ventoy data volume." >&2
+  echo "Last mount error: ${LAST_ERR:-none}" >&2
+  echo "Debug:" >&2
+  lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT,TYPE "$DISK" >&2 || true
+  ls -la /dev/mapper/ 2>/dev/null | grep -i ventoy >&2 || true
+  findmnt -t exfat,vfat >&2 || true
   rmdir "$MNT" 2>/dev/null || true
   return 1
 }
@@ -150,21 +276,41 @@ create_partition_persistence() {
 }
 
 create_ventoy_persistence() {
-  PART="$(ventoy_data_part)"
-  if [ -z "$PART" ] || [ ! -b "$PART" ]; then
-    echo "Ventoy disk detected but no Ventoy data partition found."
-    return 1
-  fi
-
-  echo "Ventoy detected on $PART — no free partition slots; using a persistence image file."
-  VROOT="$(mount_ventoy "$PART")" || {
-    echo "Could not mount Ventoy data partition $PART"
+  echo "Ventoy detected — no free partition slots; using a persistence image file."
+  # mount_ventoy prints progress on stderr; mount path on stdout
+  VROOT="$(mount_ventoy)" || {
+    echo ""
+    echo "Could not access Ventoy data volume (mount failed)."
+    echo "This is expected when PicoSoul was booted FROM this same Ventoy stick:"
+    echo "  the data partition stays busy behind VentoyPart and cannot be mounted RW."
+    echo ""
+    echo "Fix on Windows (plug the USB into your PC), from the PicoSoul repo:"
+    echo "  .\\scripts\\distro\\setup_ventoy_persistence.ps1"
+    echo ""
+    echo "Or (no WSL): Ventoy2Disk → Option → reserve 8192 MB → reinstall Ventoy,"
+    echo "copy the ISO back, boot PicoSoul, then re-run:"
+    echo "  sudo $0 $DISK"
+    echo "(reserved space becomes a real persistence partition — no Ventoy mount)."
     return 1
   }
   OWNED_MOUNT=0
   case "$VROOT" in
     /mnt/picosoul-ventoy.*) OWNED_MOUNT=1 ;;
   esac
+  echo "Ventoy data root: $VROOT"
+
+  # Live boots sometimes mount the Ventoy volume read-only — remount rw if needed
+  if ! touch "$VROOT/.picosoul_write_test" 2>/dev/null; then
+    echo "Remounting $VROOT read-write…"
+    mount -o remount,rw "$VROOT" 2>/dev/null || true
+  fi
+  if ! touch "$VROOT/.picosoul_write_test" 2>/dev/null; then
+    echo "Ventoy volume is not writable at $VROOT"
+    echo "Open the Ventoy USB in File Manager (mount RW), then re-run."
+    [ "$OWNED_MOUNT" = 1 ] && umount "$VROOT" && rmdir "$VROOT" || true
+    return 1
+  fi
+  rm -f "$VROOT/.picosoul_write_test"
 
   # Pick ISO path for ventoy.json (prefer PicoSoul*, else first .iso)
   ISO_REL=""
