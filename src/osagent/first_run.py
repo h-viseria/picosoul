@@ -150,6 +150,34 @@ def offer_persistence_setup() -> bool:
     return _offer_make_persistence()
 
 
+def _disk_looks_ventoy(disk: str) -> bool:
+    code, out, _ = run_cmd(["lsblk", "-lnpo", "LABEL", disk], timeout=10)
+    if code != 0 or not out:
+        return False
+    return any(ln.strip().lower() == "ventoy" for ln in out.splitlines())
+
+
+def _run_persistence_helper(helper: str, disk: str) -> int:
+    """Run make-persistence with a live terminal (sudo password + progress)."""
+    import subprocess
+
+    print(f"  Running: sudo {helper} {disk}", flush=True)
+    print("  (live output follows — creating a Ventoy image can take a few minutes)", flush=True)
+    try:
+        completed = subprocess.run(
+            ["sudo", helper, disk],
+            timeout=900,
+            check=False,
+        )
+        return int(completed.returncode)
+    except FileNotFoundError:
+        print("  sudo or helper missing.", flush=True)
+        return 127
+    except subprocess.TimeoutExpired:
+        print("  Timed out creating persistence.", flush=True)
+        return 124
+
+
 def _offer_make_persistence() -> bool:
     """Ask to create persistence + optional reboot. Returns True if created/stopping."""
     if _persistence_active():
@@ -158,11 +186,21 @@ def _offer_make_persistence() -> bool:
     if not helper:
         return False
 
-    print("")
-    print("━━ USB persistence ━━")
-    print("Without it, Wi‑Fi, Firefox, and first-run answers reset every reboot.")
-    print("File Manager ~1–2 GB is normal until a persistence partition exists.")
-    if not _ask_yn("Create persistence on this USB now? (uses free space; needs reboot)"):
+    print("", flush=True)
+    print("━━ USB persistence ━━", flush=True)
+    print(
+        "Without it, Wi‑Fi, Firefox, and first-run answers reset every reboot.",
+        flush=True,
+    )
+    print(
+        "File Manager ~1–2 GB is normal until persistence exists.",
+        flush=True,
+    )
+    print(
+        "Ventoy sticks: creates a persistence image file (no free partition needed).",
+        flush=True,
+    )
+    if not _ask_yn("Create persistence on this USB now? (needs reboot)"):
         print("  OK — later: sudo picosoul-make-persistence /dev/sdX && sudo reboot")
         return False
 
@@ -187,13 +225,18 @@ def _offer_make_persistence() -> bool:
     elif len(disks) == 1:
         d0 = disks[0]
         print(f"  Detected: {d0['name']}  {d0['size']}  {d0['tran']}  {d0['model']}")
+        if _disk_looks_ventoy(d0["name"]):
+            print("  Ventoy layout detected — will use a persistence image on the data volume.")
         if not _ask_yn(f"  Use {d0['name']} for persistence?"):
             return False
         disk = d0["name"]
     else:
         print("  Removable / USB disks:")
         for i, d in enumerate(disks, 1):
-            print(f"   {i}  {d['name']:<12}  {d['size']:<8}  {d['tran']:<5}  {d['model']}")
+            tag = "  [Ventoy]" if _disk_looks_ventoy(d["name"]) else ""
+            print(
+                f"   {i}  {d['name']:<12}  {d['size']:<8}  {d['tran']:<5}  {d['model']}{tag}"
+            )
         if not sys.stdin.isatty():
             return False
         try:
@@ -219,20 +262,17 @@ def _offer_make_persistence() -> bool:
         print("  Need a whole disk like /dev/sdb (not a partition like /dev/sdb1).")
         return False
 
-    print(f"  Creating persistence on {disk} …")
-    code, out, err = run_cmd(["sudo", helper, disk], timeout=300)
+    code = _run_persistence_helper(helper, disk)
     if code != 0:
-        print(f"  Failed: {(err or out)[:600]}")
+        print(f"  Persistence helper exited with code {code}.")
         print(f"  Try manually: sudo {helper} {disk}")
         return False
-    if out:
-        print(out[-800:])
-    print("  Persistence partition created.")
+    print("  Persistence ready.")
     if _ask_yn("Reboot now so persistence activates? (recommended before installing apps)"):
-        print("  Rebooting…")
+        print("  Rebooting… After Ventoy, choose GRUB: PicoSoul (persistence)")
         run_cmd(["sudo", "reboot"], timeout=30)
         return True
-    print("  Reboot later and choose menu: PicoSoul (persistence)")
+    print("  Reboot later → Ventoy → PicoSoul ISO → GRUB: PicoSoul (persistence)")
     print("  Or: sudo reboot")
     return True
 
@@ -703,15 +743,16 @@ def ensure_network_interactive() -> bool:
         print("Tip: use the desktop network applet, or run: nmtui")
         return False
 
-    print("")
-    print("━━ Network ━━")
-    print("No internet/DNS yet. Apps and the AI model need a connection.")
+    print("", flush=True)
+    print("━━ Network ━━", flush=True)
+    print("No internet/DNS yet. Apps and the AI model need a connection.", flush=True)
+    print("Waiting for your answer…", flush=True)
     if not _ask_yn("Connect to Wi‑Fi now?"):
         print("OK — connect later via the network icon, or: nmtui")
         print("     then re-run setup with: picosoul-agent --first-run")
         return False
 
-    print("  Scanning for networks…")
+    print("  Scanning for networks…", flush=True)
     _wifi_prepare_radios()
     time.sleep(2)
     devs = _wifi_devices()
