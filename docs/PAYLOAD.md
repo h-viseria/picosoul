@@ -46,11 +46,15 @@ Actions → **Build PicoSoul ISO**:
 
 ```text
 /opt/picosoul/
-  src/
+  src/           # osagent package
+  vendor/        # pip --target deps (httpx, …) — relocatable
   config/
-  venv/
   VERSION
+  LAYOUT         # "vendor"
   manifest.json
 ```
+
+The live ISO runs **`python3 -m osagent`** with `PYTHONPATH=vendor:src`.  
+A CI **venv** is not used (Ubuntu Python 3.12 vs Bookworm 3.11 breaks `site-packages`).
 
 Writable data stays outside: `/var/lib/picosoul/{state,models,portable,payload}`.
