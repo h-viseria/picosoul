@@ -1,8 +1,9 @@
 # PicoSoul IceWM defaults
+# Do NOT set DesktopBackgroundImage here — IceWM prints "PNG file not found"
+# if the path is missing at session start. startup sets icewmbg when present.
 DesktopBackgroundCenter=1
 DesktopBackgroundScaled=0
 DesktopBackgroundColor=#1565C0
-DesktopBackgroundImage="/usr/share/picosoul/wallpaper.png"
 DesktopShowIcons=0
 TaskBarShowShowDesktopButton=0
 TaskBarShowWindowListMenu=0
