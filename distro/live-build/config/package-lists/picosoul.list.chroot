@@ -38,7 +38,11 @@ pcmanfm
 xterm
 dbus-x11
 fonts-liberation
+fonts-dejavu-core
 xdg-utils
+x11-xserver-utils
+# optional: used at image-build time if present in chroot
+python3-pil
 
 # network / bt / audio
 network-manager
@@ -49,9 +53,17 @@ iw
 wireless-tools
 bluez
 blueman
+# Audio: Firefox/YouTube need PulseAudio API → pipewire-pulse
 pipewire
+pipewire-pulse
+pipewire-alsa
 wireplumber
 pipewire-audio
+alsa-utils
+rtkit
+pavucontrol
+# optional BT headsets
+libspa-0.2-bluetooth
 
 # firmware (Bookworm non-free-firmware) — explicit list; no firmware-linux-nonfree
 # metapackage (it only duplicates amd-graphics + misc and confuses size audits).
