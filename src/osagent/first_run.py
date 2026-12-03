@@ -232,7 +232,8 @@ def _offer_make_persistence() -> bool:
         print("  Rebooting…")
         run_cmd(["sudo", "reboot"], timeout=30)
         return True
-    print("  Reboot later with: sudo reboot")
+    print("  Reboot later and choose menu: PicoSoul (persistence)")
+    print("  Or: sudo reboot")
     return True
 
 
