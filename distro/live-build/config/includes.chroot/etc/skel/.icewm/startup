@@ -5,15 +5,15 @@ sleep 1
 if command -v picosoul-wifi-unblock >/dev/null 2>&1; then
   picosoul-wifi-unblock &
 fi
-# Ensure wallpaper (exact name: wallpaper.png). Fall back to solid color.
+# Wallpaper only if the exact file exists (avoids IceWM "PNG file not found")
 if command -v icewmbg >/dev/null 2>&1; then
   if [ -f /usr/share/picosoul/wallpaper.png ]; then
-    icewmbg --center /usr/share/picosoul/wallpaper.png &
+    icewmbg -p /usr/share/picosoul/wallpaper.png >/dev/null 2>&1 &
   else
-    icewmbg --color "#1565C0" &
+    icewmbg -solid "#1565C0" >/dev/null 2>&1 &
   fi
 fi
-# Autostart agent in a terminal (asks before any model download)
+# Autostart agent (Wi‑Fi → payload → first-run)
 if command -v picosoul-agent >/dev/null 2>&1; then
   xterm -fa Monospace -fs 12 -T "PicoSoul" -geometry 100x32+80+80 \
     -e picosoul-agent &
