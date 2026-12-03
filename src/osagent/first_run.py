@@ -249,7 +249,10 @@ def _offer_make_persistence() -> bool:
         d0 = disks[0]
         print(f"  Detected: {d0['name']}  {d0['size']}  {d0['tran']}  {d0['model']}")
         if _disk_looks_ventoy(d0["name"]):
-            print("  Ventoy layout detected — will use a persistence image on the data volume.")
+            print(
+                "  Ventoy layout: will use reserved free partition space if present,"
+            )
+            print("  otherwise a persistence image (needs Windows if mount fails).")
         if not _ask_yn(f"  Use {d0['name']} for persistence?"):
             return False
         disk = d0["name"]
@@ -294,6 +297,36 @@ def _offer_make_persistence() -> bool:
             print("  Or: sudo modprobe exfat; sudo mount /dev/mapper/VentoyPart /mnt")
         print(f"  Try manually: sudo {helper} {disk}")
         return False
+
+    # Verify a real persistence volume exists (helper used to print OK after failures)
+    code_b, out_b, _ = run_cmd(
+        ["lsblk", "-lnpo", "NAME,SIZE,LABEL", disk],
+        timeout=15,
+    )
+    has_persist = False
+    if code_b == 0 and out_b:
+        for ln in out_b.splitlines():
+            parts = ln.split(None, 2)
+            if len(parts) >= 3 and parts[2].strip().lower() == "persistence":
+                # Require more than tiny ESP-sized leftovers
+                if "M" in parts[1] and parts[1].endswith("M"):
+                    try:
+                        if float(parts[1][:-1]) < 256:
+                            continue
+                    except ValueError:
+                        pass
+                has_persist = True
+                print(f"  Verified: {parts[0]}  {parts[1]}  label=persistence")
+                break
+    if not has_persist:
+        print("  ERROR: helper exited 0 but no LABEL=persistence partition ≥256 MiB found.")
+        print("  Disk layout:")
+        if out_b:
+            print(out_b)
+        print("  Do NOT reboot into PicoSoul (persistence) yet — it will fail.")
+        print(f"  Re-run after updating the helper, or: sudo {helper} {disk}")
+        return False
+
     print("  Persistence ready.")
     if _ask_yn("Reboot now so persistence activates? (recommended before installing apps)"):
         print("  Rebooting… After Ventoy, choose GRUB: PicoSoul (persistence)")
