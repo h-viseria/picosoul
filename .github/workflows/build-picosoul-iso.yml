@@ -92,10 +92,9 @@ jobs:
 
       - name: Build payload squashfs
         run: |
-          # Prefer Bookworm wheels when Docker is available (matches live ISO python3)
-          sudo apt-get install -y -qq docker.io || true
-          sudo ./scripts/distro/build_payload.sh || ./scripts/distro/build_payload.sh
-          # Must be large enough to contain vendor/httpx
+          chmod +x scripts/distro/build_payload.sh
+          # Do not run under sudo - keep a normal user venv for pip --target
+          ./scripts/distro/build_payload.sh
           SIZE=$(wc -c < out/iso/picosoul-payload.squashfs)
           echo "payload bytes=$SIZE"
           test "$SIZE" -gt 1000000
