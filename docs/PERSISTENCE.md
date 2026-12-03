@@ -68,6 +68,7 @@ Then:
 | First-run state | `/var/lib/picosoul/first_run.json` (+ USB mirror) |
 | Models | `/var/lib/picosoul/models/` |
 | Portable Firefox tarball | `/var/lib/picosoul/portable/` |
+| Sideloaded driver `.deb`s | `PicoSoul/drivers/` on Ventoy (see [DRIVERS.md](DRIVERS.md)) |
 
 Payload updates (agent prompt) overwrite the squashfs on disk; reboot to use the new file. See [PAYLOAD.md](PAYLOAD.md).
 
