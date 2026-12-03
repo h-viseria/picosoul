@@ -1,19 +1,44 @@
-# PicoSoul IceWM defaults
-# Do NOT set DesktopBackgroundImage here — IceWM prints "PNG file not found"
-# if the path is missing at session start. startup sets icewmbg when present.
+# PicoSoul IceWM — blank brand-blue desktop
+# Wallpaper is set by startup (icewmbg); do not set DesktopBackgroundImage here
+# (IceWM errors if the path is missing at parse time).
 DesktopBackgroundCenter=1
-DesktopBackgroundScaled=0
+DesktopBackgroundScaled=1
 DesktopBackgroundColor=#1565C0
+DesktopColor=#1565C0
 DesktopShowIcons=0
-TaskBarShowShowDesktopButton=0
-TaskBarShowWindowListMenu=0
+DesktopBorderWidth=0
+
+# Minimal chrome — avoid stock “Linux desktop” look
+ShowTaskBar=1
+TaskBarAtTop=0
 TaskBarDoubleHeight=0
 TaskBarShowStartMenu=1
 TaskBarShowWindowButtons=1
-ShowTaskBar=1
-TaskBarAtTop=0
+TaskBarShowShowDesktopButton=0
+TaskBarShowWindowListMenu=0
+TaskBarShowWorkspaces=0
+TaskBarShowClock=1
+TaskBarShowCPUStatus=0
+TaskBarShowNetStatus=0
+TaskBarShowMailboxStatus=0
+TaskBarShowAPMStatus=0
+TaskBarKeepBelow=0
+
+ColorDialog=rgb:15/65/C0
+ColorNormalButton=rgb:15/65/C0
+ColorNormalButtonText=rgb:FF/FF/FF
+ColorActiveTitleBar=rgb:0D/47/A1
+ColorNormalTitleBar=rgb:15/65/C0
+ColorActiveTitleBarText=rgb:FF/FF/FF
+ColorNormalTitleBarText=rgb:E3/F2/FD
+ColorDefaultTaskBar=rgb:0D/47/A1
+ColorNormalWorkspaceButton=rgb:15/65/C0
+ColorActiveWorkspaceButton=rgb:0D/47/A1
+
 OpaqueMove=1
 OpaqueResize=1
 ConfirmLogout=0
 ConfirmShutdown=0
 ConfirmReboot=0
+ToolTipDelay=1000
+ScrollBarStart=0
