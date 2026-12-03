@@ -84,13 +84,24 @@ def main(argv: list[str] | None = None) -> int:
         from osagent.platform_info import HostOS
 
         if host == HostOS.LINUX and not args.skip_first_run:
-            # Persistence first (may reboot); then Wi‑Fi + apps so they stick
+            # Persistence first (may reboot); then drivers → Wi‑Fi → apps
+            from osagent.drivers_setup import (
+                offer_offline_driver_install,
+                offer_online_firmware_install,
+                print_offline_driver_help,
+            )
             from osagent.first_run import offer_persistence_setup
             from osagent.payload_update import offer_payload_update
 
             if offer_persistence_setup():
                 return 0
-            ensure_network_interactive()
+            # USB PicoSoul/drivers/*.deb before Wi‑Fi (may fix firmware)
+            offer_offline_driver_install(force=bool(args.first_run))
+            online = ensure_network_interactive()
+            if online:
+                offer_online_firmware_install(force=bool(args.first_run))
+            else:
+                print_offline_driver_help()
             # Optional: overwrite persistent squashfs; applies next boot
             offer_payload_update()
         if not args.skip_first_run:
