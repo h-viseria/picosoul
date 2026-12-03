@@ -34,11 +34,13 @@ already_mounted() {
 }
 
 online() {
-  if command -v getent >/dev/null 2>&1; then
-    getent hosts github.com >/dev/null 2>&1 && return 0
-  fi
+  # HTTPS only — do not trust getent (stale DNS after persistence reboot)
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSIL --max-time 5 https://github.com >/dev/null 2>&1 && return 0
+    curl -fsSIL --connect-timeout 4 --max-time 8 -o /dev/null https://github.com/ >/dev/null 2>&1 && return 0
+    curl -fsSIL --connect-timeout 4 --max-time 8 -o /dev/null https://deb.debian.org/ >/dev/null 2>&1 && return 0
+  fi
+  if command -v wget >/dev/null 2>&1; then
+    wget -q --spider --timeout=8 https://github.com/ >/dev/null 2>&1 && return 0
   fi
   return 1
 }
