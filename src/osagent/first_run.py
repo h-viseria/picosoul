@@ -811,17 +811,73 @@ def _apt_prefix() -> list[str]:
     return []
 
 
-def _network_ready() -> bool:
-    """DNS must resolve a public host before apt / downloads can work."""
-    for host in ("deb.debian.org", "dns.google", "1.1.1.1"):
-        code, _, _ = run_cmd(["getent", "hosts", host], timeout=8)
+def _http_reachable(url: str, *, timeout: int = 8) -> bool:
+    """True only if we can complete an HTTP(S) request (not mere DNS/cache)."""
+    if which("curl"):
+        code, _, _ = run_cmd(
+            [
+                "curl",
+                "-fsSIL",
+                "--connect-timeout",
+                str(max(2, timeout // 2)),
+                "--max-time",
+                str(timeout),
+                "-o",
+                "/dev/null",
+                url,
+            ],
+            timeout=timeout + 5,
+        )
         if code == 0:
             return True
-    code2, _, _ = run_cmd(
-        ["curl", "-sI", "--max-time", "8", "https://deb.debian.org/"],
+    if which("wget"):
+        code, _, _ = run_cmd(
+            ["wget", "-q", "--spider", f"--timeout={timeout}", url],
+            timeout=timeout + 5,
+        )
+        if code == 0:
+            return True
+    return False
+
+
+def _network_ready() -> bool:
+    """
+    True only when the public internet is actually usable for downloads/apt.
+
+    Do NOT trust `getent hosts 1.1.1.1` (IP lookups succeed offline) or stale
+    DNS cache alone — persistence often leaves resolved names that cannot fetch.
+    """
+    for url in (
+        "https://deb.debian.org/",
+        "https://github.com/",
+        "https://1.1.1.1/",
+    ):
+        if _http_reachable(url, timeout=8):
+            return True
+    return False
+
+
+def _wifi_needs_connect() -> bool:
+    """True when a Wi‑Fi radio exists but is not connected to an AP."""
+    if not which("nmcli"):
+        return False
+    code, out, _ = run_cmd(
+        ["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"],
         timeout=15,
     )
-    return code2 == 0
+    if code != 0 or not out:
+        return False
+    has_wifi = False
+    connected = False
+    for ln in out.splitlines():
+        parts = ln.split(":")
+        if len(parts) < 3 or parts[1] != "wifi":
+            continue
+        has_wifi = True
+        state = parts[2].lower()
+        if state.startswith("connected") or state == "connected":
+            connected = True
+    return has_wifi and not connected
 
 
 def _sysfs_rfkill_unblock() -> None:
@@ -965,24 +1021,34 @@ def _wifi_connect(ssid: str, password: str | None) -> bool:
 
 def ensure_network_interactive() -> bool:
     """
-    If offline, offer to connect Wi‑Fi via nmcli (list → pick → password).
-    Returns True when network/DNS looks usable.
+    If offline (or Wi‑Fi present but not associated), offer nmcli connect.
+    Returns True when HTTPS to the public internet works.
     """
-    if _network_ready():
+    ready = _network_ready()
+    wifi_down = _wifi_needs_connect()
+    if ready and not wifi_down:
         return True
+
     if not which("nmcli"):
-        print("No network, and nmcli is not available (install NetworkManager).")
-        print("Tip: use the desktop network applet, or run: nmtui")
-        return False
+        if not ready:
+            print("No network, and nmcli is not available (install NetworkManager).")
+            print("Tip: use the desktop network applet, or run: nmtui")
+        return ready
 
     print("", flush=True)
     print("━━ Network ━━", flush=True)
-    print("No internet/DNS yet. Apps and the AI model need a connection.", flush=True)
-    print("Waiting for your answer…", flush=True)
+    if ready and wifi_down:
+        print("Internet works, but Wi‑Fi is not connected (using another link?).", flush=True)
+        print("You can still join Wi‑Fi for a portable connection.", flush=True)
+    else:
+        print("No working internet yet (downloads/apt need HTTPS).", flush=True)
+        if wifi_down:
+            print("Wi‑Fi radio is up but not connected to a network.", flush=True)
+        print("Waiting for your answer…", flush=True)
     if not _ask_yn("Connect to Wi‑Fi now?"):
         print("OK — connect later via the network icon, or: nmtui")
         print("     then re-run setup with: picosoul-agent --first-run")
-        return False
+        return _network_ready()
 
     print("  Scanning for networks…", flush=True)
     _wifi_prepare_radios()
