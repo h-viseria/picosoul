@@ -412,12 +412,35 @@ def offer_online_firmware_install(*, force: bool = False) -> bool:
     if not which("apt-get"):
         return False
 
-    # DNS/HTTP check
-    code, _, _ = run_cmd(["getent", "hosts", "deb.debian.org"], timeout=8)
+    # Require real HTTPS (getent alone is not enough — stale DNS / IP lookups)
+    code, _, _ = run_cmd(
+        [
+            "curl",
+            "-fsSIL",
+            "--connect-timeout",
+            "4",
+            "--max-time",
+            "8",
+            "-o",
+            "/dev/null",
+            "https://deb.debian.org/",
+        ],
+        timeout=15,
+    )
     if code != 0:
         code2, _, _ = run_cmd(
-            ["curl", "-sI", "--max-time", "6", "https://deb.debian.org/"],
-            timeout=12,
+            [
+                "curl",
+                "-fsSIL",
+                "--connect-timeout",
+                "4",
+                "--max-time",
+                "8",
+                "-o",
+                "/dev/null",
+                "https://github.com/",
+            ],
+            timeout=15,
         )
         if code2 != 0:
             return False
@@ -475,12 +498,24 @@ def run_driver_setup(*, force: bool = False, online: bool | None = None) -> None
     if online is True:
         offer_online_firmware_install(force=force)
         return
-    # auto
-    code, _, _ = run_cmd(["getent", "hosts", "deb.debian.org"], timeout=6)
+    # auto — HTTPS, not getent (avoids false "online" after persistence reboot)
+    code, _, _ = run_cmd(
+        [
+            "curl",
+            "-fsSIL",
+            "--connect-timeout",
+            "4",
+            "--max-time",
+            "8",
+            "-o",
+            "/dev/null",
+            "https://deb.debian.org/",
+        ],
+        timeout=15,
+    )
     if code == 0:
         offer_online_firmware_install(force=force)
     else:
-        # Only print help if Wi‑Fi looks broken
         probe = _collect_probe_text()
         if _wifi_looks_missing(probe) or suggest_firmware_packages(probe):
             print_offline_driver_help()
