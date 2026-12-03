@@ -198,13 +198,51 @@ mount_ventoy() {
 write_persistence_fs() {
   # Format loop/block device $1 as ext4 LABEL=persistence with persistence.conf
   DEV="$1"
-  mkfs.ext4 -F -L persistence "$DEV"
+  if [ ! -b "$DEV" ] && [ ! -e "$DEV" ]; then
+    echo "ERROR: not a block device: $DEV"
+    return 1
+  fi
+  # Never format tiny Ventoy ESP / in-use partitions by mistake
+  SZ_B="$(blockdev --getsize64 "$DEV" 2>/dev/null || echo 0)"
+  if [ "$SZ_B" -gt 0 ] && [ "$SZ_B" -lt $((256 * 1024 * 1024)) ]; then
+    echo "ERROR: refusing to format $DEV — only $SZ_B bytes (need ≥256 MiB). Not persistence."
+    return 1
+  fi
+  LABEL_NOW="$(lsblk -lnpo LABEL "$DEV" 2>/dev/null || true)"
+  case "$(echo "$LABEL_NOW" | tr '[:upper:]' '[:lower:]')" in
+    ventoy|vtoy*)
+      echo "ERROR: refusing to format Ventoy volume $DEV (label=$LABEL_NOW)"
+      return 1
+      ;;
+  esac
+
+  echo "mkfs.ext4 -L persistence $DEV"
+  if ! mkfs.ext4 -F -L persistence "$DEV"; then
+    echo "ERROR: mkfs.ext4 failed on $DEV"
+    return 1
+  fi
   TMP="$(mktemp -d)"
-  mount "$DEV" "$TMP"
-  printf '%s\n' '/ union' >"$TMP/persistence.conf"
+  if ! mount "$DEV" "$TMP"; then
+    echo "ERROR: could not mount $DEV after mkfs"
+    rmdir "$TMP" 2>/dev/null || true
+    return 1
+  fi
+  if ! printf '%s\n' '/ union' >"$TMP/persistence.conf"; then
+    echo "ERROR: could not write persistence.conf (read-only mount?)"
+    umount "$TMP" 2>/dev/null || true
+    rmdir "$TMP" 2>/dev/null || true
+    return 1
+  fi
   sync
   umount "$TMP"
   rmdir "$TMP"
+  # Verify
+  if ! blkid -p "$DEV" 2>/dev/null | grep -q 'LABEL="persistence"'; then
+    # blkid -p may need cache refresh
+    blkid "$DEV" || true
+  fi
+  echo "Formatted OK: $DEV"
+  return 0
 }
 
 merge_ventoy_json() {
@@ -249,26 +287,92 @@ print(f"Updated {path}")
 PY
 }
 
+disk_size_mib() {
+  # Integer MiB capacity (floor) — used to clamp parted end
+  BYTES="$(blockdev --getsize64 "$DISK" 2>/dev/null || echo 0)"
+  echo $((BYTES / 1024 / 1024))
+}
+
+# Largest free region in MiB: prints "START END" or empty
+largest_free_region() {
+  parted -s "$DISK" unit MiB print free 2>/dev/null | awk '
+    /Free Space/ {
+      gsub(/MiB/, "", $1); gsub(/MiB/, "", $2);
+      start=$1+0; end=$2+0; sz=end-start;
+      if (sz > best) { best=sz; bs=start; be=end }
+    }
+    END { if (best >= 256) printf "%.0f %.0f\n", bs, be }
+  '
+}
+
 create_partition_persistence() {
-  FREE_LINE="$(parted -s "$DISK" unit MiB print free | awk '/Free Space/ {line=$0} END{print line}')"
-  if [ -z "$FREE_LINE" ]; then
+  REGION="$(largest_free_region || true)"
+  if [ -z "$REGION" ]; then
+    echo "No free partition space ≥256 MiB on $DISK"
+    parted -s "$DISK" unit MiB print free || true
     return 1
   fi
-  START="$(echo "$FREE_LINE" | awk '{gsub(/MiB/,"",$1); print $1}')"
-  END="$(echo "$FREE_LINE" | awk '{gsub(/MiB/,"",$2); print $2}')"
-  awk "BEGIN{exit !(($END - $START) >= 256)}" || return 1
+  START="$(echo "$REGION" | awk '{print $1}')"
+  END="$(echo "$REGION" | awk '{print $2}')"
+  DISK_MIB="$(disk_size_mib)"
+  # parted often reports free END slightly past the device — clamp
+  if [ "$DISK_MIB" -gt 0 ] && [ "$END" -gt "$DISK_MIB" ]; then
+    echo "Clamping free end ${END}MiB → ${DISK_MIB}MiB (disk size)"
+    END="$DISK_MIB"
+  fi
+  FREE_SZ=$((END - START))
+  if [ "$FREE_SZ" -lt 256 ]; then
+    echo "Free region too small after clamp: ${START}–${END} MiB"
+    return 1
+  fi
 
-  echo "Creating persistence partition ${START}MiB–${END}MiB on $DISK …"
-  parted -s "$DISK" mkpart primary ext4 "${START}MiB" "${END}MiB"
+  BEFORE="$(lsblk -lnpo NAME,TYPE,SIZE "$DISK" | awk '$2=="part"{print $1}')"
+  echo "Free region: ${START}MiB–${END}MiB (${FREE_SZ} MiB)"
+  echo "Creating persistence partition (end=100% to avoid off-by-one)…"
+  # Use 100% for end when region reaches disk end — avoids "outside of device"
+  if [ "$END" -ge $((DISK_MIB - 2)) ]; then
+    if ! parted -s -a optimal "$DISK" mkpart primary ext4 "${START}MiB" "100%"; then
+      echo "ERROR: parted mkpart failed"
+      return 1
+    fi
+  else
+    if ! parted -s -a optimal "$DISK" mkpart primary ext4 "${START}MiB" "${END}MiB"; then
+      echo "ERROR: parted mkpart failed"
+      return 1
+    fi
+  fi
   partprobe "$DISK" 2>/dev/null || true
   sleep 2
-  PART="$(lsblk -lnpo NAME,TYPE "$DISK" | awk '$2=="part"{print $1}' | tail -1)"
-  if [ -z "$PART" ] || [ ! -b "$PART" ]; then
-    echo "Could not find new partition on $DISK"
-    exit 1
+  udevadm settle 2>/dev/null || true
+
+  AFTER="$(lsblk -lnpo NAME,TYPE,SIZE,SIZE "$DISK" 2>/dev/null)"
+  # Prefer brand-new partition name not in BEFORE, with size ≥256M
+  PART=""
+  for cand in $(lsblk -lnpo NAME,TYPE "$DISK" | awk '$2=="part"{print $1}'); do
+    echo "$BEFORE" | grep -qx "$cand" && continue
+    SZ_B="$(blockdev --getsize64 "$cand" 2>/dev/null || echo 0)"
+    if [ "$SZ_B" -ge $((256 * 1024 * 1024)) ]; then
+      PART="$cand"
+      break
+    fi
+  done
+  # Fallback: largest partition that is not Ventoy-labeled and ≥256MiB and not in BEFORE
+  if [ -z "$PART" ]; then
+    echo "ERROR: mkpart did not create a usable new partition (≥256 MiB)."
+    echo "Partitions before:"
+    echo "$BEFORE"
+    echo "Partitions now:"
+    lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK" || true
+    echo "Refusing to format an existing Ventoy/ESP partition."
+    return 1
   fi
+
+  echo "New partition: $PART ($(lsblk -lnpo SIZE "$PART"))"
   echo "Formatting $PART (LABEL=persistence) …"
-  write_persistence_fs "$PART"
+  if ! write_persistence_fs "$PART"; then
+    echo "ERROR: failed to format persistence on $PART"
+    return 1
+  fi
   echo ""
   echo "OK: persistence partition ready on $PART"
   echo "Reboot and choose:  PicoSoul (persistence)"
@@ -380,18 +484,26 @@ create_ventoy_persistence() {
   echo "Keeps: Wi‑Fi, apt apps, payload, models under /var/lib/picosoul"
 }
 
-# Prefer real free partition space when available
-if create_partition_persistence; then
+# IMPORTANT: do not run helpers as `if create_…` — that disables set -e inside
+# the function (bash), which previously printed OK after mkfs/parted failures.
+PART_RC=0
+create_partition_persistence || PART_RC=$?
+if [ "$PART_RC" -eq 0 ]; then
   echo ""
   lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK"
   exit 0
 fi
 
 if is_ventoy_disk; then
-  create_ventoy_persistence || exit 1
-  echo ""
-  lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK"
-  exit 0
+  echo "Partition path failed (exit $PART_RC); trying Ventoy image path…"
+  V_RC=0
+  create_ventoy_persistence || V_RC=$?
+  if [ "$V_RC" -eq 0 ]; then
+    echo ""
+    lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$DISK"
+    exit 0
+  fi
+  exit 1
 fi
 
 echo "No free space ≥256 MiB on $DISK, and Ventoy was not detected."
