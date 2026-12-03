@@ -1,4 +1,3 @@
-desktop-image: "../splash.png"
 title-color: "#ffffff"
 title-font: "DejaVu Sans Bold 16"
 title-text: "PicoSoul"
@@ -19,8 +18,8 @@ terminal-font: "Unifont Regular 16"
 + boot_menu {
 	left = 10%
 	width = 80%
-	top = 52%
-	height = 48%-80
+	top = 40%
+	height = 50%-80
 	item_color = "#a8a8a8"
 	item_font = "DejaVu Sans Bold 14"
 	selected_item_color= "#ffffff"
