@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Build PicoSoul agent payload as a squashfs image (separate from the thin ISO).
 #
+# Uses a relocatable vendor/ tree (pip --target), NOT a venv.
+# CI Ubuntu Python ≠ Bookworm live Python; venvs break across 3.12 vs 3.11.
+#
 # Outputs:
 #   out/iso/picosoul-payload.squashfs
 #   out/iso/picosoul-payload.squashfs.sha256
 #   out/iso/picosoul-payload.manifest.json
-#
-# Usage (Linux / WSL / CI):
-#   ./scripts/distro/build_payload.sh
 #
 set -euo pipefail
 
@@ -30,20 +30,20 @@ fi
 need=(python3 mksquashfs)
 for c in "${need[@]}"; do
   command -v "$c" >/dev/null 2>&1 || {
-    log "Missing $c — install python3 + squashfs-tools"
+    log "Missing $c — install python3 + python3-pip + squashfs-tools"
     exit 1
   }
 done
 
 mkdir -p "$OUT"
 rm -rf "$WORK"
-mkdir -p "$STAGE"
+mkdir -p "$STAGE/src" "$STAGE/vendor"
 
 log "staging agent into $STAGE"
 rsync -a \
   --exclude '__pycache__' \
   --exclude '*.pyc' \
-  "$ROOT/src" "$STAGE/"
+  "$ROOT/src/" "$STAGE/src/"
 rsync -a \
   --exclude 'config.local.toml' \
   --exclude 'inventory.json' \
@@ -51,13 +51,10 @@ rsync -a \
   --exclude 'models' \
   "$ROOT/config" "$STAGE/"
 
-if [[ -f "$ROOT/requirements-payload.txt" ]]; then
-  cp "$ROOT/requirements-payload.txt" "$STAGE/requirements.txt"
-else
-  cp "$ROOT/requirements.txt" "$STAGE/requirements.txt"
-fi
+REQ="$ROOT/requirements-payload.txt"
+[[ -f "$REQ" ]] || REQ="$ROOT/requirements.txt"
+cp "$REQ" "$STAGE/requirements.txt"
 
-# Live overrides (writable state stays outside the squashfs)
 mkdir -p "$STAGE/config"
 cat >"$STAGE/config/config.local.toml" <<'EOF'
 # PicoSoul payload overrides (persistence: /var/lib/picosoul)
@@ -78,30 +75,55 @@ if [[ -z "$VERSION" ]]; then
 fi
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "$VERSION" >"$STAGE/VERSION"
+echo "vendor" >"$STAGE/LAYOUT"
 
-python3 -m venv "$STAGE/venv"
-# shellcheck disable=SC1091
-source "$STAGE/venv/bin/activate"
-python -m pip install --upgrade pip
-python -m pip install -r "$STAGE/requirements.txt"
-deactivate
+log "pip install --target vendor (relocatable; works on Bookworm python3)"
+python3 -m pip install --upgrade pip
+python3 -m pip install --target "$STAGE/vendor" -r "$STAGE/requirements.txt"
+# Drop caches / junk
+rm -rf "$STAGE/vendor"/*.dist-info/RECORD 2>/dev/null || true
+find "$STAGE/vendor" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
 
-# Prove httpx landed inside the venv (catches empty/broken installs)
-export PYTHONPATH="$STAGE/src${PYTHONPATH:+:$PYTHONPATH}"
-if ! "$STAGE/venv/bin/python" -c "import httpx; import osagent; print('smoke OK', httpx.__version__)"; then
-  log "ERROR: venv missing httpx/osagent after pip install"
-  find "$STAGE/venv" -maxdepth 5 -type d -name site-packages -print || true
-  ls -la "$STAGE/venv/lib"/python*/site-packages 2>/dev/null | head -40 || true
+export PYTHONPATH="$STAGE/vendor:$STAGE/src"
+if ! python3 -c "import httpx, osagent; print('smoke OK', httpx.__version__)"; then
+  log "ERROR: vendor tree missing httpx/osagent"
+  ls -la "$STAGE/vendor" | head -40 || true
   exit 1
 fi
-
-# Drop pip cache weight from the image (keep httpx/certs)
-rm -rf "$STAGE/venv/lib"/python*/site-packages/pip \
-  "$STAGE/venv/lib"/python*/site-packages/setuptools \
-  "$STAGE/venv/bin/pip"* 2>/dev/null || true
-
-"$STAGE/venv/bin/python" -c "import httpx; print('post-trim OK', httpx.__version__)"
 unset PYTHONPATH
+
+# Shim so older ISO wrappers (`exec …/venv/bin/python -m osagent`) still work.
+# Real CI venvs break on Bookworm; this script uses live /usr/bin/python3 + vendor/.
+mkdir -p "$STAGE/venv/bin"
+cat >"$STAGE/venv/bin/python" <<'EOF'
+#!/bin/sh
+ROOT="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
+export PYTHONPATH="${ROOT}/vendor:${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
+exec /usr/bin/python3 "$@"
+EOF
+chmod +x "$STAGE/venv/bin/python"
+ln -sf python "$STAGE/venv/bin/python3"
+# Quick shim smoke (path as it will exist when mounted)
+"$STAGE/venv/bin/python" -c "import httpx, osagent; print('shim OK', httpx.__version__)"
+
+# Prefer Debian Bookworm python when docker is available (best wheel match)
+if command -v docker >/dev/null 2>&1; then
+  log "re-installing vendor wheels inside debian:bookworm for ABI match"
+  docker run --rm \
+    -v "$STAGE:/stage:rw" \
+    -v "$REQ:/req.txt:ro" \
+    debian:bookworm-slim \
+    bash -lc '
+      set -euo pipefail
+      apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-pip ca-certificates >/dev/null
+      rm -rf /stage/vendor
+      mkdir -p /stage/vendor
+      python3 -m pip install --upgrade pip -q
+      python3 -m pip install --target /stage/vendor -r /req.txt
+      PYTHONPATH=/stage/vendor:/stage/src python3 -c "import httpx, osagent; print(\"bookworm smoke\", httpx.__version__)"
+    ' || log "WARN: docker bookworm rebuild skipped/failed — using host vendor tree"
+fi
 
 MANIFEST="$OUT/picosoul-payload.manifest.json"
 cat >"$MANIFEST" <<EOF
@@ -110,7 +132,8 @@ cat >"$MANIFEST" <<EOF
   "version": "${VERSION}",
   "built_at": "${BUILT_AT}",
   "min_iso": ${MIN_ISO},
-  "filename": "${PAYLOAD_NAME}"
+  "filename": "${PAYLOAD_NAME}",
+  "layout": "vendor"
 }
 EOF
 cp -f "$MANIFEST" "$STAGE/manifest.json"
@@ -129,7 +152,13 @@ mksquashfs "$WORK" "$OUT/$PAYLOAD_NAME" \
   fi
 )
 
-log "OK: $OUT/$PAYLOAD_NAME"
+SIZE="$(wc -c <"$OUT/$PAYLOAD_NAME" | tr -d ' ')"
+if [[ "$SIZE" -lt 1000000 ]]; then
+  log "ERROR: payload only ${SIZE} bytes — vendor deps almost certainly missing"
+  exit 1
+fi
+
+log "OK: $OUT/$PAYLOAD_NAME (${SIZE} bytes)"
 log "OK: $OUT/${PAYLOAD_NAME}.sha256"
 log "OK: $MANIFEST"
 ls -lh "$OUT/$PAYLOAD_NAME"
