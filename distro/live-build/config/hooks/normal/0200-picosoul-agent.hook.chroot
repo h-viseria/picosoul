@@ -7,7 +7,7 @@ mkdir -p /var/lib/picosoul/models /var/lib/picosoul/portable /var/lib/picosoul/p
 chmod 1777 /var/lib/picosoul /var/lib/picosoul/models \
   /var/lib/picosoul/portable /var/lib/picosoul/payload 2>/dev/null || true
 
-# Thin launcher — mounts/downloads payload then execs agent
+# Thin launcher — Wi‑Fi first, then mount/download payload, then exec agent
 cat >/usr/local/bin/picosoul-agent <<'EOF'
 #!/bin/sh
 export PICOSOUL_STATE_DIR="${PICOSOUL_STATE_DIR:-/var/lib/picosoul}"
@@ -17,30 +17,35 @@ export PICOSOUL_PAYLOAD_MOUNT="${PICOSOUL_PAYLOAD_MOUNT:-/run/picosoul/payload}"
 export PATH="${HOME}/.local/bin:${PATH}"
 mkdir -p "$OSAGENT_MODELS_DIR" "$PICOSOUL_PORTABLE_DIR" "$PICOSOUL_STATE_DIR" 2>/dev/null || true
 
-if [ ! -e /run/live/persistence ] && [ ! -d /lib/live/mount/persistence ]; then
-  if [ ! -f /var/lib/picosoul/.persistence_ok ]; then
-    echo ""
-    echo "  Note: no live persistence mount detected."
-    echo "  Payload + Wi‑Fi + apps reset on reboot until:"
-    echo "    answer Yes to persistence at startup, or"
-    echo "    sudo picosoul-make-persistence /dev/sdX"
-    echo ""
-  fi
-fi
-
 echo ""
 echo "  PicoSoul"
 echo "  At your service — talk or type what I can do for you."
 echo ""
 
+# Radios before any download attempt
+if command -v picosoul-wifi-unblock >/dev/null 2>&1; then
+  picosoul-wifi-unblock >/dev/null 2>&1 || true
+fi
+
+if [ ! -e /run/live/persistence ] && [ ! -d /lib/live/mount/persistence ]; then
+  if [ ! -f /var/lib/picosoul/.persistence_ok ]; then
+    echo "  Note: no persistence partition yet — settings reset on reboot."
+    echo "  Create one when prompted, or: sudo picosoul-make-persistence /dev/sdX"
+    echo ""
+  fi
+fi
+
 if ! command -v picosoul-bootstrap >/dev/null 2>&1; then
   echo "ERROR: picosoul-bootstrap missing from this ISO."
   exit 1
 fi
+
+# Bootstrap connects Wi‑Fi itself if payload is missing and offline
 picosoul-bootstrap || {
   echo "ERROR: could not prepare agent payload."
-  echo "  Connect Wi‑Fi, then run: picosoul-bootstrap"
-  echo "  Or place picosoul-payload.squashfs under /var/lib/picosoul/payload/"
+  echo "  1) Connect Wi‑Fi (network icon or: picosoul-ensure-network)"
+  echo "  2) Re-run: picosoul-agent"
+  echo "  Or copy picosoul-payload.squashfs to /var/lib/picosoul/payload/"
   exit 1
 }
 
@@ -52,6 +57,7 @@ exec "$ROOT/venv/bin/python" -m osagent "$@"
 EOF
 chmod +x /usr/local/bin/picosoul-agent
 chmod +x /usr/local/bin/picosoul-bootstrap 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-ensure-network 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-wifi-unblock 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-make-persistence 2>/dev/null || true
 
@@ -74,7 +80,6 @@ EOF
 ln -sf /etc/systemd/system/picosoul-wifi-unblock.service \
   /etc/systemd/system/multi-user.target.wants/picosoul-wifi-unblock.service 2>/dev/null || true
 
-# Applications menu entry
 mkdir -p /usr/share/applications /etc/skel/Desktop
 cat >/usr/share/applications/picosoul-agent.desktop <<'EOF'
 [Desktop Entry]
