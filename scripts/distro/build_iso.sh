@@ -95,6 +95,7 @@ find "$WORK" -type f \( \
     -o -name '*.list*' -o -name '*.chroot' -o -name 'README' \
     -o -name '*.conf' -o -name '*.toml' -o -name '*.txt' \
     -o -name 'startup' -o -name 'picosoul-bootstrap' \
+    -o -name 'picosoul-ensure-network' \
     -o -name 'picosoul-wifi-unblock' -o -name 'picosoul-make-persistence' \
   \) -exec sed -i 's/\r$//' {} + 2>/dev/null || true
 find "$WORK/config/hooks" -type f -name '*.hook.*' -exec chmod +x {} \; 2>/dev/null || true
