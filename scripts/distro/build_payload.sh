@@ -82,14 +82,26 @@ echo "$VERSION" >"$STAGE/VERSION"
 python3 -m venv "$STAGE/venv"
 # shellcheck disable=SC1091
 source "$STAGE/venv/bin/activate"
-pip install --upgrade pip
-pip install -r "$STAGE/requirements.txt"
+python -m pip install --upgrade pip
+python -m pip install -r "$STAGE/requirements.txt"
 deactivate
 
-# Drop pip cache weight from the image
+# Prove httpx landed inside the venv (catches empty/broken installs)
+export PYTHONPATH="$STAGE/src${PYTHONPATH:+:$PYTHONPATH}"
+if ! "$STAGE/venv/bin/python" -c "import httpx; import osagent; print('smoke OK', httpx.__version__)"; then
+  log "ERROR: venv missing httpx/osagent after pip install"
+  find "$STAGE/venv" -maxdepth 5 -type d -name site-packages -print || true
+  ls -la "$STAGE/venv/lib"/python*/site-packages 2>/dev/null | head -40 || true
+  exit 1
+fi
+
+# Drop pip cache weight from the image (keep httpx/certs)
 rm -rf "$STAGE/venv/lib"/python*/site-packages/pip \
   "$STAGE/venv/lib"/python*/site-packages/setuptools \
   "$STAGE/venv/bin/pip"* 2>/dev/null || true
+
+"$STAGE/venv/bin/python" -c "import httpx; print('post-trim OK', httpx.__version__)"
+unset PYTHONPATH
 
 MANIFEST="$OUT/picosoul-payload.manifest.json"
 cat >"$MANIFEST" <<EOF
