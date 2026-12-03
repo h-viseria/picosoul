@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Network
+Comment=NetworkManager Applet
+Exec=nm-applet
+Terminal=false
+Icon=nm-device-wireless
+Hidden=false
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=IceWM;LXDE;XFCE;
