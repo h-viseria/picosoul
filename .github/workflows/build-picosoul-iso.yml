@@ -92,8 +92,14 @@ jobs:
 
       - name: Build payload squashfs
         run: |
+          set -euo pipefail
           chmod +x scripts/distro/build_payload.sh
-          # Do not run under sudo - keep a normal user venv for pip --target
+          # Syntax check (catches sync-corrupted scripts early)
+          bash -n scripts/distro/build_payload.sh
+          test -f requirements-payload.txt
+          echo "requirements-payload.txt:"
+          cat requirements-payload.txt
+          # Do not run under sudo (keeps a normal-user build venv)
           ./scripts/distro/build_payload.sh
           SIZE=$(wc -c < out/iso/picosoul-payload.squashfs)
           echo "payload bytes=$SIZE"
