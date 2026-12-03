@@ -53,12 +53,18 @@ if [[ ! -d "$STAGE/src/osagent" ]]; then
   exit 1
 fi
 
+# Prefer checked-in requirements-payload.txt; else embed defaults (sync often omits new files)
 REQ="$ROOT/requirements-payload.txt"
-if [[ ! -f "$REQ" ]]; then
-  REQ="$ROOT/requirements.txt"
+if [[ -f "$REQ" ]]; then
+  cp "$REQ" "$STAGE/requirements.txt"
+  log "requirements: $REQ"
+else
+  log "WARN: requirements-payload.txt missing - using embedded httpx pin"
+  printf '%s\n' \
+    'httpx>=0.27.0' \
+    'tomli>=2.0.1; python_version < "3.11"' \
+    >"$STAGE/requirements.txt"
 fi
-cp "$REQ" "$STAGE/requirements.txt"
-log "requirements: $REQ"
 cat "$STAGE/requirements.txt"
 
 mkdir -p "$STAGE/config"
