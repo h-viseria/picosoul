@@ -99,7 +99,8 @@ jobs:
           ./scripts/distro/build_payload.sh
           SIZE=$(wc -c < out/iso/picosoul-payload.squashfs)
           echo "payload bytes=$SIZE"
-          test "$SIZE" -gt 1000000
+          # Thin vendor payload is ~650KB compressed; reject empty/broken only.
+          test "$SIZE" -gt 262144
 
       - name: Build ISO
         if: >-
