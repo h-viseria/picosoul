@@ -1,37 +1,67 @@
 #!/bin/sh
 set -e
-# Soften Debian-facing greeter strings where packages leave them.
-# Boot menu titles are set via config/bootloaders (PicoSoul).
+# Soften Debian-facing greeter strings; ensure PicoSoul wallpaper exists.
 
-# os-release pretty name for neofetch / some desktop bits
 if [ -f /etc/os-release ]; then
   sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="PicoSoul"/' /etc/os-release || true
   sed -i 's/^NAME=.*/NAME="PicoSoul"/' /etc/os-release || true
 fi
 
-# issue / motd
 printf '%s\n' 'PicoSoul' >/etc/issue
 printf '%s\n' 'PicoSoul \\n \\l' >/etc/issue.net 2>/dev/null || true
 mkdir -p /etc/motd.d
 printf '%s\n' 'PicoSoul — at your service.' >/etc/motd
 
-# Wallpaper must be exactly wallpaper.png (IceWM preferences + startup).
-# If the binary was missing from the build tree, synthesize a solid blue PNG.
 WALL=/usr/share/picosoul/wallpaper.png
 mkdir -p /usr/share/picosoul
+
+# Prefer a branded wallpaper already shipped in includes.chroot; otherwise synthesize.
 if [ ! -s "$WALL" ]; then
   python3 - <<'PY' || true
 import struct, zlib
 from pathlib import Path
+
 w, h, rgb = 1920, 1080, (0x15, 0x65, 0xC0)
+
 def chunk(tag, data):
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
-ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
-png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
-Path("/usr/share/picosoul/wallpaper.png").write_bytes(png)
-print("generated missing wallpaper.png", len(png))
+
+# Try Pillow for centered title text
+try:
+    from PIL import Image, ImageDraw, ImageFont
+    img = Image.new("RGB", (w, h), rgb)
+    d = ImageDraw.Draw(img)
+    def font(sz):
+        for p in (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        ):
+            if Path(p).is_file():
+                return ImageFont.truetype(p, sz)
+        return ImageFont.load_default()
+    f1, f2 = font(96), font(36)
+    t1, t2 = "PicoSoul", "At your service"
+    b1 = d.textbbox((0, 0), t1, font=f1)
+    b2 = d.textbbox((0, 0), t2, font=f2)
+    d.text(((w - (b1[2] - b1[0])) // 2, h // 2 - 80), t1, fill=(255, 255, 255), font=f1)
+    d.text(((w - (b2[2] - b2[0])) // 2, h // 2 + 40), t2, fill=(227, 242, 253), font=f2)
+    img.save("/usr/share/picosoul/wallpaper.png", "PNG")
+    print("generated branded wallpaper.png")
+except Exception as exc:
+    raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+    Path("/usr/share/picosoul/wallpaper.png").write_bytes(png)
+    print("generated solid wallpaper.png", len(png), "pillow:", exc)
 PY
 fi
 chmod 644 "$WALL" 2>/dev/null || true
+
+# Quiet Plymouth / boot text if present
+if [ -d /usr/share/plymouth/themes ]; then
+  printf '%s\n' '[Daemon]' 'Theme=details' >/etc/plymouth/plymouthd.conf 2>/dev/null || true
+fi
+
 chmod +x /usr/local/bin/picosoul-make-persistence 2>/dev/null || true
+chmod +x /etc/skel/.icewm/startup 2>/dev/null || true
