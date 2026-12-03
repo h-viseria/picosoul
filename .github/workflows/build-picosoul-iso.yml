@@ -91,7 +91,14 @@ jobs:
           find distro/live-build/config/includes.chroot/usr/local/bin -type f -exec chmod +x {} \;
 
       - name: Build payload squashfs
-        run: ./scripts/distro/build_payload.sh
+        run: |
+          # Prefer Bookworm wheels when Docker is available (matches live ISO python3)
+          sudo apt-get install -y -qq docker.io || true
+          sudo ./scripts/distro/build_payload.sh || ./scripts/distro/build_payload.sh
+          # Must be large enough to contain vendor/httpx
+          SIZE=$(wc -c < out/iso/picosoul-payload.squashfs)
+          echo "payload bytes=$SIZE"
+          test "$SIZE" -gt 1000000
 
       - name: Build ISO
         if: >-
