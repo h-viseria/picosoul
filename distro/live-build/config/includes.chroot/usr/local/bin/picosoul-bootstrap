@@ -26,6 +26,16 @@ already_mounted() {
   return 1
 }
 
+online() {
+  if command -v getent >/dev/null 2>&1; then
+    getent hosts github.com >/dev/null 2>&1 && return 0
+  fi
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSIL --max-time 5 https://github.com >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
 if already_mounted; then
   log "payload already mounted at $MOUNT_POINT"
   exit 0
@@ -38,7 +48,6 @@ find_local_payload() {
   fi
   for root in /media /mnt /run/media; do
     [ -d "$root" ] || continue
-    # shallow find: */PicoSoul/payload/*.squashfs
     find "$root" -maxdepth 5 -type f -name "$PAYLOAD_NAME" 2>/dev/null | head -1
   done
 }
@@ -57,6 +66,10 @@ download_payload() {
   dest="$1"
   partial="${dest}.partial"
   sum_partial="${dest}.sha256.partial"
+  if ! online; then
+    log "offline — will not download yet"
+    return 1
+  fi
   log "downloading ${BASE_URL}/${PAYLOAD_NAME}"
   if command -v curl >/dev/null 2>&1; then
     curl -fL --retry 3 -o "$partial" "${BASE_URL}/${PAYLOAD_NAME}" || return 1
@@ -75,7 +88,6 @@ download_payload() {
   fi
   mv -f "$partial" "$dest"
   mv -f "$sum_partial" "${dest}.sha256"
-  # Keep manifest for update checks when available
   if command -v curl >/dev/null 2>&1; then
     curl -fL --retry 2 -o "${PAYLOAD_DIR}/picosoul-payload.manifest.json" \
       "${BASE_URL}/picosoul-payload.manifest.json" 2>/dev/null || true
@@ -85,14 +97,23 @@ download_payload() {
 
 LOCAL="$(find_local_payload || true)"
 if [ -z "${LOCAL}" ]; then
-  log "no local payload — attempting download"
+  log "no local payload — need network (Wi‑Fi first)"
+  if command -v picosoul-ensure-network >/dev/null 2>&1; then
+    picosoul-ensure-network || {
+      log "ERROR: no payload and no network"
+      log "  Connect Wi‑Fi, or copy ${PAYLOAD_NAME} to ${PAYLOAD_DIR}/"
+      exit 1
+    }
+  elif ! online; then
+    log "ERROR: offline and no picosoul-ensure-network helper"
+    exit 1
+  fi
   download_payload "$PAYLOAD_FILE" || {
-    log "ERROR: payload missing and download failed (connect Wi‑Fi, then re-run)"
+    log "ERROR: payload download failed"
     exit 1
   }
   LOCAL="$PAYLOAD_FILE"
 elif [ "$LOCAL" != "$PAYLOAD_FILE" ]; then
-  # Copy from USB/Ventoy into persistence path when writable
   if mkdir -p "$PAYLOAD_DIR" 2>/dev/null && touch "${PAYLOAD_DIR}/.w" 2>/dev/null; then
     rm -f "${PAYLOAD_DIR}/.w"
     if [ ! -f "$PAYLOAD_FILE" ]; then
@@ -104,7 +125,6 @@ elif [ "$LOCAL" != "$PAYLOAD_FILE" ]; then
   fi
 fi
 
-# Verify checksum when present
 if [ -f "${LOCAL}.sha256" ]; then
   if ! verify_sha256 "$LOCAL" "${LOCAL}.sha256"; then
     log "ERROR: local payload checksum failed — delete and re-download"
