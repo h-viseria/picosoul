@@ -26,6 +26,11 @@ already_mounted() {
   return 1
 }
 
+payload_imports_ok() {
+  [ -x "$AGENT_ROOT/venv/bin/python" ] || return 1
+  PYTHONPATH="${AGENT_ROOT}/src" "$AGENT_ROOT/venv/bin/python" -c "import httpx" >/dev/null 2>&1
+}
+
 online() {
   if command -v getent >/dev/null 2>&1; then
     getent hosts github.com >/dev/null 2>&1 && return 0
@@ -37,8 +42,16 @@ online() {
 }
 
 if already_mounted; then
-  log "payload already mounted at $MOUNT_POINT"
-  exit 0
+  if payload_imports_ok; then
+    log "payload already mounted at $MOUNT_POINT"
+    exit 0
+  fi
+  log "mounted payload missing httpx — remount/replace"
+  if command -v sudo >/dev/null 2>&1; then
+    sudo umount "$MOUNT_POINT" 2>/dev/null || true
+  else
+    umount "$MOUNT_POINT" 2>/dev/null || true
+  fi
 fi
 
 find_local_payload() {
@@ -132,24 +145,50 @@ if [ -f "${LOCAL}.sha256" ]; then
   fi
 fi
 
-log "mounting $LOCAL → $MOUNT_POINT"
-if command -v sudo >/dev/null 2>&1; then
-  sudo mkdir -p "$MOUNT_POINT"
-  sudo mount -t squashfs -o loop,ro "$LOCAL" "$MOUNT_POINT" || {
-    log "ERROR: mount failed"
+mount_payload() {
+  src="$1"
+  log "mounting $src → $MOUNT_POINT"
+  if command -v sudo >/dev/null 2>&1; then
+    sudo mkdir -p "$MOUNT_POINT"
+    sudo umount "$MOUNT_POINT" 2>/dev/null || true
+    sudo mount -t squashfs -o loop,ro "$src" "$MOUNT_POINT"
+  else
+    mkdir -p "$MOUNT_POINT"
+    umount "$MOUNT_POINT" 2>/dev/null || true
+    mount -t squashfs -o loop,ro "$src" "$MOUNT_POINT"
+  fi
+}
+
+mount_payload "$LOCAL" || {
+  log "ERROR: mount failed"
+  exit 1
+}
+
+if ! payload_imports_ok; then
+  log "mounted payload is broken (missing httpx) — will replace"
+  if command -v sudo >/dev/null 2>&1; then
+    sudo umount "$MOUNT_POINT" 2>/dev/null || true
+  else
+    umount "$MOUNT_POINT" 2>/dev/null || true
+  fi
+  rm -f "$PAYLOAD_FILE" "${PAYLOAD_FILE}.sha256" "$LOCAL" 2>/dev/null || true
+  if command -v picosoul-ensure-network >/dev/null 2>&1; then
+    picosoul-ensure-network || true
+  fi
+  download_payload "$PAYLOAD_FILE" || {
+    log "ERROR: could not download a working payload"
     exit 1
   }
-else
-  mkdir -p "$MOUNT_POINT"
-  mount -t squashfs -o loop,ro "$LOCAL" "$MOUNT_POINT" || {
-    log "ERROR: mount failed"
+  LOCAL="$PAYLOAD_FILE"
+  mount_payload "$LOCAL" || {
+    log "ERROR: mount failed after re-download"
     exit 1
   }
+  if ! payload_imports_ok; then
+    log "ERROR: fresh payload still missing httpx — rebuild/publish payload on CI"
+    exit 1
+  fi
 fi
 
-if [ ! -x "$AGENT_ROOT/venv/bin/python" ]; then
-  log "ERROR: mounted image missing $AGENT_ROOT/venv/bin/python"
-  exit 1
-fi
 log "payload ready (version $(cat "$AGENT_ROOT/VERSION" 2>/dev/null || echo unknown))"
 exit 0
