@@ -73,7 +73,8 @@ jobs:
               -o -name '*.list*' -o -name '*.chroot' -o -name 'README' \
               -o -name '*.conf' -o -name '*.toml' -o -name '*.txt' \
               -o -name 'startup' -o -name 'picosoul-wifi-unblock' \
-              -o -name 'picosoul-bootstrap' -o -name 'picosoul-make-persistence' \
+              -o -name 'picosoul-bootstrap' -o -name 'picosoul-ensure-network' \
+              -o -name 'picosoul-make-persistence' \
             \) -exec sed -i 's/\r$//' {} + || true
           if grep -q $'\r' distro/live-build/config/package-lists/*.list* 2>/dev/null; then
             echo "ERROR: CRLF still present in package-lists after strip"
