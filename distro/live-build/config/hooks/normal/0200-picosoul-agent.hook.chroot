@@ -99,6 +99,19 @@ rm -f /etc/skel/Desktop/picosoul-agent.desktop 2>/dev/null || true
 
 chmod +x /etc/skel/.icewm/startup 2>/dev/null || true
 mkdir -p /etc/skel/.config/autostart
+# Disable XDG autostart copy — IceWM startup already launches one agent terminal.
+# A second autostart window races on Wi‑Fi/bootstrap and looks "hung" on the network list.
+cat >/etc/skel/.config/autostart/picosoul-agent.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=PicoSoul
+Comment=Started from IceWM startup instead
+Exec=xterm -fa Monospace -fs 12 -T PicoSoul -geometry 100x32+80+80 -e picosoul-agent
+Terminal=false
+Hidden=true
+X-GNOME-Autostart-enabled=false
+OnlyShowIn=IceWM;
+EOF
 
 if [ -d /home/picosoul ]; then
   mkdir -p /home/picosoul/.icewm /home/picosoul/.config/autostart
