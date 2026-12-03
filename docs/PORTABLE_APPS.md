@@ -29,6 +29,14 @@ Persistence copy (optional): `/var/lib/picosoul/portable/`
 | PDF | — | `evince` |
 
 Portable hits are symlinked into `~/.local/bin` (`firefox`, `libreoffice`).
+The agent also writes desktop launchers to `~/Desktop/` and
+`~/.local/share/applications/` (shown via PCManFM desktop on IceWM).
+
+Re-create icons for apps already installed:
+
+```bash
+picosoul-agent --first-run
+```
 
 ## Where to get AppImages / tarball
 
