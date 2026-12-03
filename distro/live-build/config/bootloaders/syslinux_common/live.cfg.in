@@ -5,8 +5,20 @@ label live-amd64
 	initrd @INITRD_LIVE@
 	append @APPEND_LIVE@
 
+label live-amd64-persistence
+	menu label PicoSoul (^persistence)
+	linux @KERNEL_LIVE@
+	initrd @INITRD_LIVE@
+	append @APPEND_LIVE@ persistence
+
 label live-amd64-failsafe
 	menu label PicoSoul (^safe graphics)
 	linux @KERNEL_LIVE@
 	initrd @INITRD_LIVE@
 	append @APPEND_LIVE_FAILSAFE@
+
+label live-amd64-failsafe-persistence
+	menu label PicoSoul (safe + persistence)
+	linux @KERNEL_LIVE@
+	initrd @INITRD_LIVE@
+	append @APPEND_LIVE_FAILSAFE@ persistence
