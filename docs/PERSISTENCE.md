@@ -27,7 +27,9 @@ That creates an `ext4` partition labeled **`persistence`** with:
 
 so home, apt packages, NetworkManager Wi‑Fi, and `/var/lib/picosoul` survive reboot.
 
-The ISO already boots with the `persistence` kernel parameter.
+After creating the partition, reboot and choose **PicoSoul (persistence)** at the
+boot menu (the default entry skips persistence to avoid first-boot mount noise
+when no partition exists yet).
 
 ## What becomes durable
 
