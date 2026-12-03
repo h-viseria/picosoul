@@ -1,0 +1,103 @@
+#!/bin/sh
+# Ensure network before payload download. Interactive Wi‑Fi via nmcli when needed.
+set -eu
+
+log() { printf '[picosoul-net] %s\n' "$*"; }
+
+online() {
+  # DNS/HTTP reachability to Debian or GitHub
+  if command -v getent >/dev/null 2>&1; then
+    getent hosts deb.debian.org >/dev/null 2>&1 && return 0
+    getent hosts github.com >/dev/null 2>&1 && return 0
+  fi
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSIL --max-time 5 https://github.com >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+if online; then
+  log "network already available"
+  exit 0
+fi
+
+if command -v picosoul-wifi-unblock >/dev/null 2>&1; then
+  picosoul-wifi-unblock >/dev/null 2>&1 || true
+fi
+
+if ! command -v nmcli >/dev/null 2>&1; then
+  log "offline and nmcli missing — connect Wi‑Fi from the network applet, then retry"
+  exit 1
+fi
+
+nmcli networking on >/dev/null 2>&1 || true
+nmcli radio wifi on >/dev/null 2>&1 || true
+
+# Soft-unblock via sysfs if needed
+for f in /sys/class/rfkill/*/soft; do
+  [ -w "$f" ] || continue
+  echo 0 >"$f" 2>/dev/null || true
+done
+
+echo ""
+echo "━━ Network required ━━"
+echo "Agent payload must be downloaded (or placed on USB) before continuing."
+echo "No internet/DNS yet."
+printf "Connect to Wi‑Fi now? [y/N] "
+read -r ans || ans=""
+case "$ans" in
+  y|Y|yes|YES) ;;
+  *)
+    log "skipped — connect later, then run: picosoul-agent"
+    exit 1
+    ;;
+esac
+
+log "scanning Wi‑Fi…"
+nmcli device wifi rescan >/dev/null 2>&1 || true
+sleep 2
+nmcli -f IN-USE,SSID,SIGNAL,SECURITY device wifi list | head -25 || true
+echo ""
+printf "SSID (exact name): "
+read -r ssid || ssid=""
+if [ -z "$ssid" ]; then
+  log "empty SSID — cancelled"
+  exit 1
+fi
+printf "Password (empty if open): "
+# hide password when possible
+if command -v stty >/dev/null 2>&1; then
+  stty -echo 2>/dev/null || true
+  read -r pass || pass=""
+  stty echo 2>/dev/null || true
+  echo ""
+else
+  read -r pass || pass=""
+fi
+
+if [ -n "$pass" ]; then
+  nmcli device wifi connect "$ssid" password "$pass" || \
+    sudo nmcli device wifi connect "$ssid" password "$pass" || {
+      log "connect failed"
+      exit 1
+    }
+else
+  nmcli device wifi connect "$ssid" || \
+    sudo nmcli device wifi connect "$ssid" || {
+      log "connect failed"
+      exit 1
+    }
+fi
+
+i=0
+while [ "$i" -lt 20 ]; do
+  if online; then
+    log "network ready"
+    exit 0
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+log "linked but DNS not ready yet — try again in a moment"
+online
+exit $?
