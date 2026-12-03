@@ -96,9 +96,9 @@ download_payload() {
     log "need curl or wget to download payload"
     return 1
   fi
-  # Reject tiny/broken artifacts from older bad builds
+  # Reject empty/broken artifacts (thin vendor payload is ~650KB compressed)
   sz="$(wc -c <"$partial" | tr -d ' ')"
-  if [ "$sz" -lt 1000000 ]; then
+  if [ "$sz" -lt 262144 ]; then
     log "ERROR: downloaded payload only ${sz} bytes (too small)"
     rm -f "$partial" "$sum_partial"
     return 1
