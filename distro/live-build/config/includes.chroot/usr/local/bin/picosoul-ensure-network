@@ -5,13 +5,13 @@ set -eu
 log() { printf '[picosoul-net] %s\n' "$*"; }
 
 online() {
-  # DNS/HTTP reachability to Debian or GitHub
-  if command -v getent >/dev/null 2>&1; then
-    getent hosts deb.debian.org >/dev/null 2>&1 && return 0
-    getent hosts github.com >/dev/null 2>&1 && return 0
-  fi
+  # Require real HTTPS — getent alone can succeed offline (cache / IP quirks)
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSIL --max-time 5 https://github.com >/dev/null 2>&1 && return 0
+    curl -fsSIL --connect-timeout 4 --max-time 8 -o /dev/null https://github.com/ >/dev/null 2>&1 && return 0
+    curl -fsSIL --connect-timeout 4 --max-time 8 -o /dev/null https://deb.debian.org/ >/dev/null 2>&1 && return 0
+  fi
+  if command -v wget >/dev/null 2>&1; then
+    wget -q --spider --timeout=8 https://github.com/ >/dev/null 2>&1 && return 0
   fi
   return 1
 }
