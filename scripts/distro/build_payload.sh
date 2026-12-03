@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build PicoSoul agent payload as a squashfs image (separate from the thin ISO).
 #
-# Uses a relocatable vendor/ tree (pip --target), NOT a venv.
-# CI Ubuntu Python != Bookworm live Python; venvs break across 3.12 vs 3.11.
+# Relocatable vendor/ via pip --target (NOT a CI venv). Live ISO uses Bookworm
+# python3 + PYTHONPATH=vendor:src.
 #
 # Outputs:
 #   out/iso/picosoul-payload.squashfs
@@ -27,10 +27,9 @@ if [[ "$(uname -s)" != "Linux" ]]; then
   exit 1
 fi
 
-need=(python3 mksquashfs)
-for c in "${need[@]}"; do
+for c in python3 mksquashfs; do
   command -v "$c" >/dev/null 2>&1 || {
-    log "Missing $c - install python3 + python3-pip + squashfs-tools"
+    log "Missing $c - install python3 python3-venv python3-pip squashfs-tools"
     exit 1
   }
 done
@@ -40,10 +39,7 @@ rm -rf "$WORK"
 mkdir -p "$STAGE/src" "$STAGE/vendor"
 
 log "staging agent into $STAGE"
-rsync -a \
-  --exclude '__pycache__' \
-  --exclude '*.pyc' \
-  "$ROOT/src/" "$STAGE/src/"
+rsync -a --exclude '__pycache__' --exclude '*.pyc' "$ROOT/src/" "$STAGE/src/"
 rsync -a \
   --exclude 'config.local.toml' \
   --exclude 'inventory.json' \
@@ -51,28 +47,33 @@ rsync -a \
   --exclude 'models' \
   "$ROOT/config" "$STAGE/"
 
+if [[ ! -d "$STAGE/src/osagent" ]]; then
+  log "ERROR: $STAGE/src/osagent missing after rsync"
+  ls -la "$STAGE/src" || true
+  exit 1
+fi
+
 REQ="$ROOT/requirements-payload.txt"
 if [[ ! -f "$REQ" ]]; then
   REQ="$ROOT/requirements.txt"
 fi
 cp "$REQ" "$STAGE/requirements.txt"
+log "requirements: $REQ"
+cat "$STAGE/requirements.txt"
 
 mkdir -p "$STAGE/config"
-python3 -c "
-from pathlib import Path
-Path(r'''$STAGE/config/config.local.toml''').write_text(
-'''# PicoSoul payload overrides (persistence: /var/lib/picosoul)
-[llm.local]
-model_path = \"/var/lib/picosoul/models/Qwen3.5-4B-Q4_K_M.gguf\"
-download_on_missing = true
-
-[first_run]
-enabled = true
-ask_browser = true
-ask_office = true
-ask_pdf = true
-''', encoding='utf-8')
-"
+printf '%s\n' \
+  '# PicoSoul payload overrides' \
+  '[llm.local]' \
+  'model_path = "/var/lib/picosoul/models/Qwen3.5-4B-Q4_K_M.gguf"' \
+  'download_on_missing = true' \
+  '' \
+  '[first_run]' \
+  'enabled = true' \
+  'ask_browser = true' \
+  'ask_office = true' \
+  'ask_pdf = true' \
+  >"$STAGE/config/config.local.toml"
 
 VERSION="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)"
 if [[ -z "$VERSION" ]]; then
@@ -82,59 +83,52 @@ BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '%s\n' "$VERSION" >"$STAGE/VERSION"
 printf 'vendor\n' >"$STAGE/LAYOUT"
 
-log "pip install --target vendor (relocatable)"
+log "creating build venv for pip"
 BUILD_VENV="$WORK/.build-venv"
 python3 -m venv "$BUILD_VENV"
 "$BUILD_VENV/bin/python" -m pip install --upgrade pip
+log "pip install --target vendor"
 "$BUILD_VENV/bin/python" -m pip install --target "$STAGE/vendor" -r "$STAGE/requirements.txt"
-find "$STAGE/vendor" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+find "$STAGE/vendor" -type d -name '__pycache__' -print0 2>/dev/null \
+  | xargs -0r rm -rf || true
+
+if [[ ! -d "$STAGE/vendor/httpx" ]] && [[ ! -f "$STAGE/vendor/httpx.py" ]]; then
+  # httpx may be a namespace package folder
+  if ! ls "$STAGE/vendor" | grep -qi '^httpx'; then
+    log "ERROR: httpx not present under vendor/"
+    ls -la "$STAGE/vendor" | head -50 || true
+    exit 1
+  fi
+fi
 
 export PYTHONPATH="$STAGE/vendor:$STAGE/src"
 python3 -c "import httpx, osagent; print('smoke OK', httpx.__version__)"
 unset PYTHONPATH
 
-# Shim so older ISO wrappers (exec .../venv/bin/python -m osagent) still work.
 mkdir -p "$STAGE/venv/bin"
-cat >"$STAGE/venv/bin/python" <<'SHIM'
-#!/bin/sh
-ROOT="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
-export PYTHONPATH="${ROOT}/vendor:${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
-exec /usr/bin/python3 "$@"
-SHIM
+printf '%s\n' \
+  '#!/bin/sh' \
+  'ROOT="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"' \
+  'export PYTHONPATH="${ROOT}/vendor:${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"' \
+  'exec /usr/bin/python3 "$@"' \
+  >"$STAGE/venv/bin/python"
 chmod +x "$STAGE/venv/bin/python"
 ln -sf python "$STAGE/venv/bin/python3"
 "$STAGE/venv/bin/python" -c "import httpx, osagent; print('shim OK', httpx.__version__)"
 
-# Optional Bookworm rebuild when Docker works
-if command -v docker >/dev/null 2>&1; then
-  log "trying debian:bookworm-slim vendor rebuild"
-  docker run --rm \
-    -v "$STAGE:/stage:rw" \
-    -v "$REQ:/req.txt:ro" \
-    debian:bookworm-slim \
-    bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-pip ca-certificates >/dev/null && rm -rf /stage/vendor && mkdir -p /stage/vendor && python3 -m pip install --upgrade pip -q && python3 -m pip install --target /stage/vendor -r /req.txt && PYTHONPATH=/stage/vendor:/stage/src python3 -c "import httpx, osagent; print(\"bookworm smoke\", httpx.__version__)"' \
-    || log "WARN: docker bookworm rebuild skipped - using host vendor tree"
-fi
-
 MANIFEST="$OUT/picosoul-payload.manifest.json"
-python3 -c "
-import json
-from pathlib import Path
-data = {
-    'name': 'picosoul-payload',
-    'version': '''$VERSION''',
-    'built_at': '''$BUILT_AT''',
-    'min_iso': int('''$MIN_ISO'''),
-    'filename': '''$PAYLOAD_NAME''',
-    'layout': 'vendor',
-}
-text = json.dumps(data, indent=2) + chr(10)
-Path(r'''$MANIFEST''').write_text(text, encoding='utf-8')
-Path(r'''$STAGE/manifest.json''').write_text(text, encoding='utf-8')
-print('wrote manifest')
-"
+printf '%s\n' \
+  '{' \
+  "  \"name\": \"picosoul-payload\"," \
+  "  \"version\": \"${VERSION}\"," \
+  "  \"built_at\": \"${BUILT_AT}\"," \
+  "  \"min_iso\": ${MIN_ISO}," \
+  "  \"filename\": \"${PAYLOAD_NAME}\"," \
+  "  \"layout\": \"vendor\"" \
+  '}' \
+  >"$MANIFEST"
+cp -f "$MANIFEST" "$STAGE/manifest.json"
 
-# Do not pack the throwaway build venv into the squashfs
 rm -rf "$BUILD_VENV"
 
 log "mksquashfs -> $OUT/$PAYLOAD_NAME"
@@ -152,12 +146,13 @@ mksquashfs "$WORK" "$OUT/$PAYLOAD_NAME" \
 )
 
 SIZE="$(wc -c <"$OUT/$PAYLOAD_NAME" | tr -d ' ')"
+log "payload size bytes=$SIZE"
 if [[ "$SIZE" -lt 1000000 ]]; then
-  log "ERROR: payload only ${SIZE} bytes - vendor deps almost certainly missing"
+  log "ERROR: payload only ${SIZE} bytes - vendor deps missing"
   exit 1
 fi
 
-log "OK: $OUT/$PAYLOAD_NAME (${SIZE} bytes)"
+log "OK: $OUT/$PAYLOAD_NAME"
 log "OK: $OUT/${PAYLOAD_NAME}.sha256"
 log "OK: $MANIFEST"
 ls -lh "$OUT/$PAYLOAD_NAME"
