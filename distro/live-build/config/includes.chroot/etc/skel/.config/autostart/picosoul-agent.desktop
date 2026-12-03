@@ -1,8 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=PicoSoul Agent
-Comment=Local AI desktop assistant
+Name=PicoSoul
+Comment=Started from IceWM startup instead
 Exec=xterm -fa Monospace -fs 12 -T PicoSoul -geometry 100x32+80+80 -e picosoul-agent
 Terminal=false
-X-GNOME-Autostart-enabled=true
+Hidden=true
+X-GNOME-Autostart-enabled=false
 OnlyShowIn=IceWM;
