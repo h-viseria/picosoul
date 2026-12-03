@@ -28,9 +28,19 @@ fi
   fi
 ) &
 
-# Wi‑Fi radios
+# Wi‑Fi radios + NetworkManager tray (IceWM does not always run xdg autostart)
 if command -v picosoul-wifi-unblock >/dev/null 2>&1; then
   picosoul-wifi-unblock &
+fi
+if command -v nm-applet >/dev/null 2>&1; then
+  if ! pgrep -u "$(id -u)" -x nm-applet >/dev/null 2>&1; then
+    nm-applet >/dev/null 2>&1 &
+  fi
+fi
+# Ensure NM is managing networking even before the applet paints
+if command -v nmcli >/dev/null 2>&1; then
+  nmcli networking on >/dev/null 2>&1 || true
+  nmcli radio wifi on >/dev/null 2>&1 || true
 fi
 
 # Brand wallpaper (PicoSoul on blue) — solid blue fallback
