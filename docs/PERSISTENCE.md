@@ -2,13 +2,10 @@
 
 Without persistence the live system uses a **RAM overlay**. File Manager shows roughly the ISO size (~1–2 GB), and **everything resets on reboot** (Wi‑Fi, apt Firefox, first-run answers).
 
-Your 64 GB stick still has free space — it just is not formatted as a live-boot persistence volume yet.
-
-## One-time setup (Rufus DD / hybrid ISO)
+## One-time setup
 
 **Preferred:** on first agent launch it asks to create USB persistence — say
-**Yes**, confirm the disk, then **Yes** to reboot. No need to type the sudo
-command yourself.
+**Yes**, confirm the disk, then **Yes** to reboot.
 
 **Manual** (same thing):
 
@@ -19,7 +16,9 @@ sudo picosoul-make-persistence /dev/sdb
 sudo reboot
 ```
 
-That creates an `ext4` partition labeled **`persistence`** with:
+### Rufus DD / hybrid ISO (free partition space)
+
+Creates an `ext4` partition labeled **`persistence`** with:
 
 ```text
 / union
@@ -30,6 +29,22 @@ so home, apt packages, NetworkManager Wi‑Fi, and `/var/lib/picosoul` survive r
 After creating the partition, reboot and choose **PicoSoul (persistence)** at the
 boot menu (the default entry skips persistence to avoid first-boot mount noise
 when no partition exists yet).
+
+### Ventoy (data partition fills the whole stick)
+
+Typical Ventoy layout has **no unallocated space**, so a persistence *partition*
+cannot be created. PicoSoul instead:
+
+1. Creates `/picosoul-persistence.img` on the Ventoy data volume (default 4 GiB)
+2. Writes `/ventoy/ventoy.json` mapping your PicoSoul ISO → that image
+3. Creates `PicoSoul/{payload,state,portable,models}` for soft copies
+
+Then:
+
+1. Reboot into Ventoy and boot the PicoSoul ISO (backend auto-selected)
+2. At GRUB choose **PicoSoul (persistence)**
+
+Override image size: `PICOSOUL_PERSIST_IMG_MB=8192 sudo picosoul-make-persistence /dev/sdX`
 
 ## What becomes durable
 
@@ -44,11 +59,9 @@ when no partition exists yet).
 
 Payload updates (agent prompt) overwrite the squashfs on disk; reboot to use the new file. See [PAYLOAD.md](PAYLOAD.md).
 
-## Ventoy
+## Soft copies on Ventoy (no overlay)
 
-Option A — **Ventoy persistence plugin** (img + label) so the live overlay persists.
-
-Option B — put durable files on the **Ventoy data partition** (no overlay):
+Even without the persistence image, durable files can live on the Ventoy data partition:
 
 ```text
 (Ventoy data)/
@@ -69,4 +82,4 @@ grep -w persistence /proc/cmdline
 df -h /var/lib/picosoul
 ```
 
-If the agent prints “no live persistence mount detected”, run `picosoul-make-persistence` and reboot.
+If the agent prints “no live persistence mount detected”, run `picosoul-make-persistence`, reboot, and pick **PicoSoul (persistence)**.
