@@ -329,6 +329,9 @@ def _offer_make_persistence() -> bool:
 
     print("  Persistence ready.")
     if _ask_yn("Reboot now so persistence activates? (recommended before installing apps)"):
+        print("  Syncing disks…")
+        run_cmd(["sync"], timeout=120)
+        run_cmd(["sudo", "sync"], timeout=120)
         print("  Rebooting… After Ventoy, choose GRUB: PicoSoul (persistence)")
         run_cmd(["sudo", "reboot"], timeout=30)
         return True
