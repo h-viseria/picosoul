@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate PicoSoul wallpaper.png (solid brand blue + title)."""
+"""Generate PicoSoul wallpaper + GRUB theme background PNGs."""
 from __future__ import annotations
 
 import struct
@@ -8,7 +8,7 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = (
+WALLPAPER = (
     ROOT
     / "distro"
     / "live-build"
@@ -19,11 +19,31 @@ OUT = (
     / "picosoul"
     / "wallpaper.png"
 )
+GRUB_BACKGROUNDS = [
+    ROOT
+    / "distro"
+    / "live-build"
+    / "config"
+    / "bootloaders"
+    / "grub-efi"
+    / "live-theme"
+    / "background.png",
+    ROOT
+    / "distro"
+    / "live-build"
+    / "config"
+    / "bootloaders"
+    / "grub-pc"
+    / "live-theme"
+    / "background.png",
+]
 RGB = (0x15, 0x65, 0xC0)
 W, H = 1920, 1080
+# Tiny solid tile is enough for GRUB to scale (avoids null-bitmap bug)
+GRUB_W, GRUB_H = 64, 64
 
 
-def _png_solid(path: Path) -> None:
+def _png_bytes(width: int, height: int, rgb: tuple[int, int, int] = RGB) -> bytes:
     def chunk(tag: bytes, data: bytes) -> bytes:
         return (
             struct.pack(">I", len(data))
@@ -32,16 +52,19 @@ def _png_solid(path: Path) -> None:
             + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
         )
 
-    raw = b"".join(b"\x00" + bytes(RGB) * W for _ in range(H))
-    ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)
-    png = (
+    raw = b"".join(b"\x00" + bytes(rgb) * width for _ in range(height))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", ihdr)
         + chunk(b"IDAT", zlib.compress(raw, 9))
         + chunk(b"IEND", b"")
     )
+
+
+def _write_png(path: Path, width: int, height: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(png)
+    path.write_bytes(_png_bytes(width, height))
 
 
 def _png_branded(path: Path) -> bool:
@@ -82,11 +105,18 @@ def _png_branded(path: Path) -> bool:
 
 
 def main() -> int:
-    if _png_branded(OUT):
-        print(f"branded wallpaper -> {OUT} ({OUT.stat().st_size} bytes)")
+    if _png_branded(WALLPAPER):
+        print(f"branded wallpaper -> {WALLPAPER} ({WALLPAPER.stat().st_size} bytes)")
     else:
-        _png_solid(OUT)
-        print(f"solid wallpaper -> {OUT} ({OUT.stat().st_size} bytes) [Pillow missing]")
+        _write_png(WALLPAPER, W, H)
+        print(
+            f"solid wallpaper -> {WALLPAPER} ({WALLPAPER.stat().st_size} bytes) "
+            "[Pillow missing]"
+        )
+
+    for path in GRUB_BACKGROUNDS:
+        _write_png(path, GRUB_W, GRUB_H)
+        print(f"grub background -> {path} ({path.stat().st_size} bytes)")
     return 0
 
 
