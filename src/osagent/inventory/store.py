@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from osagent.paths import config_dir, project_root
+from osagent.paths import writable_state_dir
 
 SCHEMA_VERSION = 2
 
@@ -50,20 +50,8 @@ def default_inventory() -> dict[str, Any]:
 
 
 def inventory_path() -> Path:
-    """Prefer writable config dir next to the exe (survives rebuilds)."""
-    # Frozen: always release/config/inventory.json (build preserves this file).
-    # Dev: project config/inventory.json.
-    candidates = [config_dir(), project_root() / "data", project_root()]
-    for base in candidates:
-        try:
-            base.mkdir(parents=True, exist_ok=True)
-            probe = base / ".osagent_write_probe"
-            probe.write_text("ok", encoding="utf-8")
-            probe.unlink(missing_ok=True)
-            return base / "inventory.json"
-        except OSError:
-            continue
-    return project_root() / "inventory.json"
+    """Writable state dir (never the live squashfs payload mount)."""
+    return writable_state_dir() / "inventory.json"
 
 
 class InventoryStore:
@@ -106,9 +94,9 @@ class InventoryStore:
             except Exception:
                 self._data = default_inventory()
 
-    def save(self) -> None:
-        with self._lock:
-            self._data["updated_at"] = _utc_now()
+    def _persist(self) -> None:
+        self._data["updated_at"] = _utc_now()
+        try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(
@@ -116,6 +104,20 @@ class InventoryStore:
                 encoding="utf-8",
             )
             tmp.replace(self.path)
+        except OSError:
+            # Payload/squashfs was chosen earlier — relocate to a writable dir
+            self.path = writable_state_dir() / "inventory.json"
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps(self._data, indent=2, ensure_ascii=True),
+                encoding="utf-8",
+            )
+            tmp.replace(self.path)
+
+    def save(self) -> None:
+        with self._lock:
+            self._persist()
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -125,12 +127,5 @@ class InventoryStore:
         """Run mutator(data) under lock, then save. Returns snapshot."""
         with self._lock:
             mutator(self._data)
-            self._data["updated_at"] = _utc_now()
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(
-                json.dumps(self._data, indent=2, ensure_ascii=True),
-                encoding="utf-8",
-            )
-            tmp.replace(self.path)
+            self._persist()
             return deepcopy(self._data)
