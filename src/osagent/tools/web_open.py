@@ -193,6 +193,93 @@ def parse_youtube_open(text: str) -> dict[str, Any] | None:
     return None
 
 
+def _repair_linux_browser_env() -> None:
+    """Silence Brave/Chromium spam from broken host.conf / fonts.conf on live USB."""
+    import os
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if os.name == "nt":
+        return
+
+    # Prefer system fixer (ISO); always fall back to inline repair for old sticks
+    fixer = shutil.which("picosoul-fix-netconf")
+    if fixer:
+        try:
+            subprocess.run([fixer], capture_output=True, timeout=15, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    def _write_root(path: str, text: str) -> None:
+        p = Path(path)
+        try:
+            if p.parent.is_dir() and (not p.exists() or os.access(path, os.W_OK)):
+                p.write_text(text, encoding="utf-8")
+                return
+        except OSError:
+            pass
+        try:
+            subprocess.run(
+                ["sudo", "-n", "tee", path],
+                input=text.encode("utf-8"),
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    host_conf = Path("/etc/host.conf")
+    try:
+        raw = host_conf.read_text(encoding="utf-8", errors="replace") if host_conf.is_file() else ""
+    except OSError:
+        raw = ""
+    # Bare hostname / junk glibc rejects → rewrite to valid directives only
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    first = lines[0].lower() if lines else ""
+    bad_host = (
+        not lines
+        or first in {"picosoul", "localhost"}
+        or "order hosts" not in raw
+        or any(
+            not ln.startswith(("#", "order ", "multi ", "trim ", "nospoof ", "spoof", "reorder"))
+            for ln in lines
+        )
+    )
+    if bad_host:
+        _write_root("/etc/host.conf", "order hosts,bind\nmulti on\n")
+
+    fonts = Path("/etc/fonts/fonts.conf")
+    try:
+        fraw = fonts.read_text(encoding="utf-8", errors="replace") if fonts.is_file() else ""
+    except OSError:
+        fraw = ""
+    if "<fontconfig" not in fraw:
+        _write_root(
+            "/etc/fonts/fonts.conf",
+            '<?xml version="1.0"?>\n'
+            '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n'
+            "<fontconfig>\n"
+            '  <include ignore_missing="yes">conf.d</include>\n'
+            "</fontconfig>\n",
+        )
+
+    # Ensure TMPDIR is a real sticky /tmp (puffin mmap "Operation not permitted")
+    os.environ.setdefault("TMPDIR", "/tmp")
+    os.environ.setdefault("TMP", "/tmp")
+    os.environ.setdefault("TEMP", "/tmp")
+    try:
+        subprocess.run(
+            ["sudo", "-n", "chmod", "1777", "/tmp", "/var/tmp"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def open_url(url: str, *, browser: str | None = None) -> ToolResult:
     """Open URL in default browser, or a named browser if given."""
     final = normalize_url(url)
@@ -202,6 +289,8 @@ def open_url(url: str, *, browser: str | None = None) -> ToolResult:
             message=f"Not a valid URL: {url!r}",
             data={"url": url},
         )
+
+    _repair_linux_browser_env()
 
     browser_key = (browser or "").strip().lower()
     if browser_key in _BROWSER_ALIASES:
