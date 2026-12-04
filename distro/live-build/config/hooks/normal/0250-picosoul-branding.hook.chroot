@@ -12,19 +12,22 @@ printf '%s\n' 'PicoSoul \\n \\l' >/etc/issue.net 2>/dev/null || true
 mkdir -p /etc/motd.d
 printf '%s\n' 'PicoSoul — at your service.' >/etc/motd
 
-# Hostname is "picosoul" (live boot param). Without a hosts entry, sudo/tools
-# spam "unable to resolve host picosoul" and some helpers look lost.
+# Hostname belongs in /etc/hosts — NEVER as a bare line in /etc/host.conf
+# (glibc: "/etc/host.conf: bad command `picosoul'").
+printf '%s\n' \
+  '# PicoSoul — valid glibc host.conf only' \
+  'order hosts,bind' \
+  'multi on' >/etc/host.conf
 if [ -f /etc/hosts ]; then
   if ! grep -qE '[[:space:]]picosoul([[:space:]]|$)' /etc/hosts 2>/dev/null; then
     printf '%s\n' '127.0.0.1 localhost picosoul' >>/etc/hosts
   fi
+else
+  printf '%s\n' '127.0.0.1 localhost picosoul' >/etc/hosts
 fi
-# Normalize host.conf path noise on odd overlays
-if [ ! -e /etc/host.conf ] && [ -f /usr/share/base-files/host.conf ]; then
-  cp -n /usr/share/base-files/host.conf /etc/host.conf 2>/dev/null || true
-fi
-if [ ! -e /etc/host.conf ]; then
-  printf '%s\n' 'order hosts,bind' 'multi on' >/etc/host.conf 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-fix-netconf 2>/dev/null || true
+if [ -x /usr/local/bin/picosoul-fix-netconf ]; then
+  /usr/local/bin/picosoul-fix-netconf || true
 fi
 
 WALL=/usr/share/picosoul/wallpaper.png
@@ -98,6 +101,7 @@ fi
 
 chmod +x /usr/local/bin/picosoul-make-persistence 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-repair-persistence 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-fix-netconf 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-xsession 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-icewm-startup 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-sync-session 2>/dev/null || true
