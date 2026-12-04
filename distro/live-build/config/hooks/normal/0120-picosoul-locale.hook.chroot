@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+# Generate UTF-8 locales (package "locales" alone does not enable them).
+printf '%s\n' 'C.UTF-8 UTF-8' 'en_US.UTF-8 UTF-8' >/etc/locale.gen
+printf '%s\n' 'LANG=C.UTF-8' 'LC_ALL=C.UTF-8' >/etc/default/locale
+if command -v locale-gen >/dev/null 2>&1; then
+  locale-gen C.UTF-8 en_US.UTF-8 >/dev/null 2>&1 || locale-gen || true
+fi
+if command -v update-locale >/dev/null 2>&1; then
+  update-locale LANG=C.UTF-8 LC_ALL=C.UTF-8 2>/dev/null || true
+fi
