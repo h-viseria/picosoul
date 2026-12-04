@@ -11,7 +11,7 @@
 Place assets here (checked in when ready):
 
 - `wallpaper.png` — IceWM desktop background  
-- `isolinux/` / `grub/` — boot splash (optional)  
+- GRUB `live-theme/background.png` — required (Bookworm GRUB errors on color-only themes)  
 - `icon.png` — menu / `.desktop` icon  
 
 Hooks under `../live-build/hooks/` apply hostname, autologin, and wallpaper.
