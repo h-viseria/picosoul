@@ -1,0 +1,17 @@
+#!/bin/sh
+# Early X client: paint brand blue before IceWM/PCManFM can flash stock art.
+WALL=/usr/share/picosoul/wallpaper.png
+BLUE="#1565C0"
+
+if command -v xsetroot >/dev/null 2>&1; then
+  xsetroot -solid "$BLUE" 2>/dev/null || true
+fi
+if command -v icewmbg >/dev/null 2>&1; then
+  if [ -f "$WALL" ]; then
+    icewmbg -p "$WALL" >/dev/null 2>&1 &
+  else
+    icewmbg -solid "$BLUE" >/dev/null 2>&1 &
+  fi
+fi
+
+exec /usr/bin/icewm-session "$@"
