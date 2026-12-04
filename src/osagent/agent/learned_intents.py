@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from osagent.agent.intent_types import IntentMatch
-from osagent.paths import config_dir
+from osagent.paths import writable_state_dir
 from osagent.tools.base import ConfirmLevel, Tool
 
 _LOCK = threading.RLock()
@@ -39,7 +39,7 @@ def _normalize(text: str) -> str:
 
 
 def _store_path() -> Path:
-    return config_dir() / _STORE_NAME
+    return writable_state_dir() / _STORE_NAME
 
 
 def _load() -> dict[str, Any]:
@@ -63,19 +63,28 @@ def _load() -> dict[str, Any]:
 def _save(data: dict[str, Any]) -> None:
     global _CACHE
     path = _store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(data, indent=2, ensure_ascii=True) + "\n"
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(payload, encoding="utf-8")
-    try:
-        tmp.replace(path)
-    except PermissionError:
-        # Windows: destination can be briefly locked by AV / indexer
-        path.write_text(payload, encoding="utf-8")
+
+    def _write(target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(payload, encoding="utf-8")
         try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+            tmp.replace(target)
+        except PermissionError:
+            # Windows: destination can be briefly locked by AV / indexer
+            target.write_text(payload, encoding="utf-8")
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    try:
+        _write(path)
+    except OSError:
+        # Live squashfs was not writable — state dir should already be writable
+        path = writable_state_dir() / _STORE_NAME
+        _write(path)
     _CACHE = data
 
 
