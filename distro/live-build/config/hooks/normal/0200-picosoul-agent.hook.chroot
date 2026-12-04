@@ -95,6 +95,12 @@ WantedBy=multi-user.target
 EOF
 ln -sf /etc/systemd/system/picosoul-wifi-unblock.service \
   /etc/systemd/system/multi-user.target.wants/picosoul-wifi-unblock.service 2>/dev/null || true
+# Repair host.conf / fonts.conf early (persistence may restore a corrupted copy)
+if [ -f /etc/systemd/system/picosoul-fix-netconf.service ]; then
+  ln -sf /etc/systemd/system/picosoul-fix-netconf.service \
+    /etc/systemd/system/multi-user.target.wants/picosoul-fix-netconf.service 2>/dev/null || true
+fi
+chmod +x /usr/local/bin/picosoul-fix-netconf 2>/dev/null || true
 
 mkdir -p /usr/share/applications /etc/skel/Desktop
 cat >/usr/share/applications/picosoul-agent.desktop <<'EOF'
