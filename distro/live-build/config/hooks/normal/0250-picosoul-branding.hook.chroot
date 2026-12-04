@@ -12,6 +12,21 @@ printf '%s\n' 'PicoSoul \\n \\l' >/etc/issue.net 2>/dev/null || true
 mkdir -p /etc/motd.d
 printf '%s\n' 'PicoSoul — at your service.' >/etc/motd
 
+# Hostname is "picosoul" (live boot param). Without a hosts entry, sudo/tools
+# spam "unable to resolve host picosoul" and some helpers look lost.
+if [ -f /etc/hosts ]; then
+  if ! grep -qE '[[:space:]]picosoul([[:space:]]|$)' /etc/hosts 2>/dev/null; then
+    printf '%s\n' '127.0.0.1 localhost picosoul' >>/etc/hosts
+  fi
+fi
+# Normalize host.conf path noise on odd overlays
+if [ ! -e /etc/host.conf ] && [ -f /usr/share/base-files/host.conf ]; then
+  cp -n /usr/share/base-files/host.conf /etc/host.conf 2>/dev/null || true
+fi
+if [ ! -e /etc/host.conf ]; then
+  printf '%s\n' 'order hosts,bind' 'multi on' >/etc/host.conf 2>/dev/null || true
+fi
+
 WALL=/usr/share/picosoul/wallpaper.png
 mkdir -p /usr/share/picosoul
 
