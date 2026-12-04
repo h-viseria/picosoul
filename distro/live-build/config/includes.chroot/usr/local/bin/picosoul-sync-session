@@ -1,0 +1,31 @@
+#!/bin/sh
+# Keep persistent home session entrypoints pointing at current ISO scripts.
+# Safe to run on every login (idempotent).
+set -e
+
+USER_HOME="${HOME:-/home/picosoul}"
+[ -d "$USER_HOME" ] || exit 0
+
+mkdir -p "$USER_HOME/.icewm" "$USER_HOME/.config/pcmanfm/default"
+
+# Always re-point IceWM startup at the system script
+printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/picosoul-icewm-startup "$@"' \
+  >"$USER_HOME/.icewm/startup"
+chmod +x "$USER_HOME/.icewm/startup"
+
+# Refresh preferences (brand wallpaper path) from skel when present
+if [ -f /etc/skel/.icewm/preferences ]; then
+  cp -f /etc/skel/.icewm/preferences "$USER_HOME/.icewm/preferences"
+fi
+if [ -f /etc/skel/.config/pcmanfm/default/desktop-items-0.conf ]; then
+  cp -f /etc/skel/.config/pcmanfm/default/desktop-items-0.conf \
+    "$USER_HOME/.config/pcmanfm/default/desktop-items-0.conf"
+fi
+
+# Prefer brand xsession wrapper
+if [ -f "$USER_HOME/.profile" ]; then
+  sed -i 's|startx /usr/bin/icewm-session|startx /usr/local/bin/picosoul-xsession|g' \
+    "$USER_HOME/.profile" 2>/dev/null || true
+fi
+
+exit 0
