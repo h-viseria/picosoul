@@ -39,6 +39,8 @@ xterm
 dbus-x11
 fonts-liberation
 fonts-dejavu-core
+fonts-dejavu-extra
+fonts-unifont
 xdg-utils
 x11-xserver-utils
 # optional: used at image-build time if present in chroot
