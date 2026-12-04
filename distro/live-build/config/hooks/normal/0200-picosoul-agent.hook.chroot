@@ -15,12 +15,21 @@ export PICOSOUL_PORTABLE_DIR="${PICOSOUL_PORTABLE_DIR:-/var/lib/picosoul/portabl
 export OSAGENT_MODELS_DIR="${OSAGENT_MODELS_DIR:-/var/lib/picosoul/models}"
 export PICOSOUL_PAYLOAD_MOUNT="${PICOSOUL_PAYLOAD_MOUNT:-/run/picosoul/payload}"
 export PATH="${HOME}/.local/bin:${PATH}"
+# UTF-8 — without this, em dashes / box lines show as â / weird glyphs in xterm
+export LANG="${LANG:-C.UTF-8}"
+export LC_ALL="${LC_ALL:-C.UTF-8}"
+export PYTHONIOENCODING=utf-8
 mkdir -p "$OSAGENT_MODELS_DIR" "$PICOSOUL_PORTABLE_DIR" "$PICOSOUL_STATE_DIR" 2>/dev/null || true
 
 echo ""
 echo "  PicoSoul"
 echo "  At your service — talk or type what I can do for you."
 echo ""
+
+# Silence glibc "bad command \`picosoul'" from a corrupted /etc/host.conf
+if command -v picosoul-fix-netconf >/dev/null 2>&1; then
+  picosoul-fix-netconf >/dev/null 2>&1 || sudo -n picosoul-fix-netconf >/dev/null 2>&1 || true
+fi
 
 # Radios before any download attempt
 if command -v picosoul-wifi-unblock >/dev/null 2>&1; then
@@ -93,7 +102,7 @@ cat >/usr/share/applications/picosoul-agent.desktop <<'EOF'
 Type=Application
 Name=PicoSoul
 Comment=At your service — talk or type what I can do for you.
-Exec=xterm -fa Monospace -fs 12 -T PicoSoul -geometry 100x32+80+80 -e picosoul-agent
+Exec=env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 -T PicoSoul -geometry 100x32+80+80 -e picosoul-agent
 Terminal=false
 Categories=System;Utility;
 EOF
@@ -108,7 +117,7 @@ cat >/etc/skel/.config/autostart/picosoul-agent.desktop <<'EOF'
 Type=Application
 Name=PicoSoul
 Comment=Started from IceWM startup instead
-Exec=xterm -fa Monospace -fs 12 -T PicoSoul -geometry 100x32+80+80 -e picosoul-agent
+Exec=env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 -T PicoSoul -geometry 100x32+80+80 -e picosoul-agent
 Terminal=false
 Hidden=true
 X-GNOME-Autostart-enabled=false
