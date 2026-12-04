@@ -114,9 +114,15 @@ OnlyShowIn=IceWM;
 EOF
 
 if [ -d /home/picosoul ]; then
-  mkdir -p /home/picosoul/.icewm /home/picosoul/.config/autostart
+  mkdir -p /home/picosoul/.icewm \
+    /home/picosoul/.config/autostart \
+    /home/picosoul/.config/pcmanfm/default
   cp -a /etc/skel/.icewm/. /home/picosoul/.icewm/ 2>/dev/null || true
   cp -a /etc/skel/.config/autostart/. /home/picosoul/.config/autostart/ 2>/dev/null || true
+  if [ -d /etc/skel/.config/pcmanfm ]; then
+    cp -a /etc/skel/.config/pcmanfm/. /home/picosoul/.config/pcmanfm/ 2>/dev/null || true
+  fi
   chown -R picosoul:picosoul /home/picosoul/.icewm /home/picosoul/.config 2>/dev/null || true
   chmod +x /home/picosoul/.icewm/startup 2>/dev/null || true
 fi
+chmod +x /usr/local/bin/picosoul-xsession 2>/dev/null || true
