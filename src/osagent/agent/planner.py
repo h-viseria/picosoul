@@ -33,6 +33,11 @@ def plan_utterance(text: str) -> IntentMatch | None:
         return None
     lower = raw.lower().strip()
 
+    # 0) New/blank office doc — before named-file ("open new xls" ≠ search for "new")
+    new_doc = _plan_new_document(lower)
+    if new_doc:
+        return new_doc
+
     # 1) Web: query on/at site (YouTube, GitHub, Amazon, … or any domain)
     web = _plan_web_on_site(raw, lower)
     if web:
@@ -55,6 +60,49 @@ def plan_utterance(text: str) -> IntentMatch | None:
         return named
 
     return None
+
+
+def _plan_new_document(lower: str) -> IntentMatch | None:
+    """open/create new|blank|empty xls|ppt|doc|… → launch office app (not file search)."""
+    from osagent.tools.win_launch import FILE_TYPE_APPS
+
+    if re.search(r"\b(last|latest|newest|recent)\b", lower):
+        return None
+    m = re.match(
+        r"^(?:open|create|start|make|launch)\s+"
+        r"(?:a\s+|an\s+)?"
+        r"(?:new\s+|blank\s+|empty\s+)"
+        r"(?P<kind>excel|xls|xlsx|spreadsheet|workbook|word|doc|docx|"
+        r"powerpoint|ppt|pptx|presentation|notepad|text\s+file|text|txt)"
+        r"(?:\s+file|\s+document|\s+spreadsheet|\s+workbook|\s+presentation)?\s*$",
+        lower,
+    )
+    if not m:
+        m = re.match(
+            r"^(?:a\s+|an\s+)?"
+            r"(?:new\s+|blank\s+|empty\s+)"
+            r"(?P<kind>excel|xls|xlsx|spreadsheet|workbook|word|doc|docx|"
+            r"powerpoint|ppt|pptx|presentation|text\s+file|text|txt)"
+            r"(?:\s+file|\s+document)?\s*$",
+            lower,
+        )
+    if not m:
+        # Bare "open excel/xls/ppt/…" with no name → new document (not a search)
+        m = re.match(
+            r"^(?:open|create|start|make|launch)\s+"
+            r"(?:a\s+|an\s+)?"
+            r"(?P<kind>excel|xls|xlsx|spreadsheet|workbook|word|doc|docx|"
+            r"powerpoint|ppt|pptx|presentation|notepad|text\s+file|text|txt)"
+            r"(?:\s+file|\s+document|\s+spreadsheet|\s+workbook|\s+presentation)?\s*$",
+            lower,
+        )
+    if not m:
+        return None
+    kind = re.sub(r"\s+", " ", m.group("kind").strip())
+    app = FILE_TYPE_APPS.get(kind)
+    if not app:
+        return None
+    return IntentMatch("app.launch", {"target": app, "new_document": True}, f"open new {app}")
 
 
 def looks_like_web_request(text: str) -> bool:
@@ -248,10 +296,13 @@ def _is_recency_filler(name: str) -> bool:
         return True
     if _RECENCY_NAME.match(n):
         return True
+    # "open new/blank/empty xls" — not a filename
+    if n in {"new", "blank", "empty", "a new", "a blank", "an empty"}:
+        return True
     # leftover crumbs like "updated", "by me", "last 10"
     if re.fullmatch(
         r"(?:updated|modified|edited|changed|saved|created|by\s+me|"
-        r"\d{1,2}|last|latest|newest|recent(?:ly)?)+",
+        r"\d{1,2}|last|latest|newest|recent(?:ly)?|new|blank|empty)+",
         n,
     ):
         return True
