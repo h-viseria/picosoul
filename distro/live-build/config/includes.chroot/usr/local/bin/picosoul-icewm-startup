@@ -77,3 +77,14 @@ fi
     nmcli radio wifi on >/dev/null 2>&1 || true
   fi
 ) &
+
+# Desktop icons for installed apps + LLM setup / Default apps
+(
+  sleep 4
+  if command -v picosoul-agent >/dev/null 2>&1; then
+    picosoul-agent --sync-desktop-icons >/dev/null 2>&1 || true
+  elif [ -x /usr/local/bin/picosoul-sync-desktop-icons ]; then
+    /usr/local/bin/picosoul-sync-desktop-icons >/dev/null 2>&1 || true
+  fi
+) &
+
