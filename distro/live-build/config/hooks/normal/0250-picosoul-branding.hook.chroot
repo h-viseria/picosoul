@@ -58,10 +58,32 @@ PY
 fi
 chmod 644 "$WALL" 2>/dev/null || true
 
+# Point Debian desktop-base alternatives at our wallpaper so nothing
+# briefly paints softwaves / old stock art before IceWM/PCManFM settle.
+if command -v update-alternatives >/dev/null 2>&1 && [ -s "$WALL" ]; then
+  update-alternatives --install /usr/share/images/desktop-base/desktop-background \
+    desktop-background "$WALL" 100 2>/dev/null || true
+  update-alternatives --set desktop-background "$WALL" 2>/dev/null || true
+fi
+# IceWM packaged themes sometimes ship a default image — neutralize common paths
+for stock in \
+  /usr/share/icewm/themes/default/default.jpg \
+  /usr/share/icewm/themes/default/default.png \
+  /usr/share/icewm/themes/IceWM/default.jpg
+do
+  if [ -f "$stock" ] && [ -s "$WALL" ]; then
+    cp -f "$WALL" "$stock" 2>/dev/null || true
+  fi
+done
+
 # Quiet Plymouth / boot text if present
 if [ -d /usr/share/plymouth/themes ]; then
   printf '%s\n' '[Daemon]' 'Theme=details' >/etc/plymouth/plymouthd.conf 2>/dev/null || true
 fi
 
 chmod +x /usr/local/bin/picosoul-make-persistence 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-repair-persistence 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-xsession 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-icewm-startup 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-sync-session 2>/dev/null || true
 chmod +x /etc/skel/.icewm/startup 2>/dev/null || true
