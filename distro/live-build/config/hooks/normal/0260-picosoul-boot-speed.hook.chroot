@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+# Trim services that add seconds on weak CPUs / slow USB without helping first paint.
+
+# ModemManager probes serial ports — rarely useful on a Wi‑Fi live USB
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl disable ModemManager.service 2>/dev/null || true
+  systemctl mask ModemManager.service 2>/dev/null || true
+fi
+
+# cups / avahi if pulled in as recommends — skip network printer discovery at boot
+for unit in cups.service cups.socket cups-browsed.service avahi-daemon.service avahi-daemon.socket; do
+  systemctl disable "$unit" 2>/dev/null || true
+  systemctl mask "$unit" 2>/dev/null || true
+done
+
+# Shorter udev settle (live media already enumerated by the time we hit multi-user)
+mkdir -p /etc/udev/udev.conf.d 2>/dev/null || true
+if [ -d /etc/udev ]; then
+  printf '%s\n' 'EVENT_TIMEOUT=10' >/etc/udev/udev.conf.d/picosoul-timeout.conf 2>/dev/null || true
+fi
