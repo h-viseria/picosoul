@@ -48,9 +48,15 @@ if custom:
     roots = [Path(custom).expanduser()]
 else:
     roots = [home/"Desktop", home/"Documents", home/"Downloads", home/"Pictures", home/"Videos"]
-    # WSL: Windows profile is where real user files live
+    # WSL only: also search the Windows profile under /mnt/c/Users
+    _ver = ""
+    try:
+        _ver = open("/proc/version", encoding="utf-8", errors="replace").read().lower()
+    except OSError:
+        pass
+    _is_wsl = bool(os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP") or "microsoft" in _ver or "wsl" in _ver)
     users = Path("/mnt/c/Users")
-    if users.is_dir():
+    if _is_wsl and users.is_dir():
         import re as _re
         lu = _re.sub(r"[^a-z0-9]+", "", home.name.lower())
         try:
