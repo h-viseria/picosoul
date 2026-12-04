@@ -1,0 +1,3 @@
+#!/bin/sh
+# Interactive default apps for file types (LibreOffice / ArtCraft / VLC / PhotoCraft).
+exec picosoul-agent --setup-defaults "$@"
