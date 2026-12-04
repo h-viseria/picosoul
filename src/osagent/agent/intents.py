@@ -179,11 +179,10 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
     if re.search(r"\bmute\b", lower) and "unmute" not in lower:
         return IntentMatch(f"{os_prefix}.volume.mute", {"muted": True}, "mute")
 
-    # --- New/blank document in Office / Notepad (Windows) ---
-    if not linux:
-        doc = _match_new_document(lower)
-        if doc:
-            return doc
+    # --- New/blank document in Office / Notepad / LibreOffice ---
+    doc = _match_new_document(lower)
+    if doc:
+        return doc
 
     # --- Find executable (possibly and open) ---
     find_open = _match_find_and_open(lower)
@@ -358,6 +357,11 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
     ) or re.search(r"\bwhat\b.*\b(apps|programs)\b.*\b(know|indexed|mapped)\b", lower):
         return IntentMatch("system.inventory.status", {}, "inventory status")
 
+    # Default apps for file types (LibreOffice / ArtCraft / VLC / PhotoCraft)
+    defaults = _match_default_apps(lower)
+    if defaults:
+        return defaults
+
     # Auto-learned phrases (after built-ins so curated routes always win)
     try:
         from osagent.agent.learned_intents import match_learned
@@ -367,6 +371,62 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
             return learned
     except Exception:
         pass
+
+    return None
+
+
+def _match_default_apps(lower: str) -> IntentMatch | None:
+    """show/edit/set default apps for file types."""
+    # set default for photos to photocraft / set spreadsheet default to libreoffice
+    m = re.search(
+        r"\b(?:set|change|switch|use)\b.+\bdefault\b.+\b"
+        r"(?P<cat>documents?|spreadsheets?|presentations?|pdfs?|photos?|images?|"
+        r"audio|sound|music|videos?|movies?|word|excel|powerpoint|ppt|xls|doc)\b.+\b"
+        r"(?:to|as)\s+(?P<app>[\w .-]+)\s*$",
+        lower,
+    )
+    if not m:
+        m = re.search(
+            r"\b(?:set|change)\b\s+(?P<cat>documents?|spreadsheets?|presentations?|"
+            r"pdfs?|photos?|images?|audio|sound|videos?)\s+"
+            r"(?:default\s+)?(?:app\s+)?(?:to\s+)?(?P<app>[\w .-]+)\s*$",
+            lower,
+        )
+    if m:
+        return IntentMatch(
+            "apps.defaults",
+            {
+                "action": "set",
+                "category": m.group("cat").strip(),
+                "app": m.group("app").strip(),
+            },
+            f"set default {m.group('cat')} -> {m.group('app')}",
+        )
+
+    if re.search(
+        r"\b(edit|change|configure|setup|set\s+up|choose|pick)\b.+\b"
+        r"(default\s+apps?|file\s+associations?|default\s+programs?|"
+        r"open\s+with|mime)\b",
+        lower,
+    ) or re.search(
+        r"\b(default\s+apps?|file\s+associations?)\b.+\b(edit|change|setup|configure)\b",
+        lower,
+    ):
+        return IntentMatch("apps.defaults", {"action": "edit"}, "edit default apps")
+
+    if re.search(
+        r"\b(show|see|list|what|which|view|display)\b.+\b"
+        r"(default\s+apps?|file\s+associations?|default\s+programs?|"
+        r"opens?\s+\w+\s+files?)\b",
+        lower,
+    ) or re.search(
+        r"\b(default\s+apps?|file\s+associations?)\b",
+        lower,
+    ):
+        return IntentMatch("apps.defaults", {"action": "show"}, "show default apps")
+
+    if re.search(r"\bapply\b.+\b(mime|default\s+apps?|xdg)\b", lower):
+        return IntentMatch("apps.defaults", {"action": "apply"}, "apply MIME defaults")
 
     return None
 
@@ -405,7 +465,9 @@ def _match_new_document(lower: str) -> IntentMatch | None:
     app = FILE_TYPE_APPS.get(kind)
     if not app:
         return None
-    return IntentMatch("app.launch", {"target": app}, f"open new {app}")
+    return IntentMatch(
+        "app.launch", {"target": app, "new_document": True}, f"open new {app}"
+    )
 
 
 def _match_web_intent(lower: str, raw: str) -> IntentMatch | None:
