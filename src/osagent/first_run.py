@@ -110,6 +110,64 @@ def _persistence_active() -> bool:
     return False
 
 
+def _persistence_on_cmdline() -> bool:
+    try:
+        return "persistence" in Path("/proc/cmdline").read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
+def _persistence_volume_exists() -> tuple[bool, str]:
+    """
+    True when a persistence partition/image already exists on disk,
+    even if this boot did not mount it (GRUB: plain PicoSoul).
+    Returns (exists, hint).
+    """
+    code, out, _ = run_cmd(["blkid", "-L", "persistence"], timeout=15)
+    if code == 0 and out.strip().startswith("/dev/"):
+        return True, out.strip()
+
+    code, out, _ = run_cmd(
+        ["lsblk", "-lnpo", "NAME,SIZE,LABEL"],
+        timeout=15,
+    )
+    if code == 0 and out:
+        for ln in out.splitlines():
+            parts = ln.split(None, 2)
+            if len(parts) < 3:
+                continue
+            if parts[2].strip().lower() != "persistence":
+                continue
+            size = parts[1]
+            if size.endswith("M"):
+                try:
+                    if float(size[:-1]) < 256:
+                        continue
+                except ValueError:
+                    pass
+            return True, parts[0]
+
+    # Ventoy file-backed persistence (not loop-mounted on non-persistence boot)
+    search_roots = [
+        Path("/media"),
+        Path("/mnt"),
+        Path("/run/media"),
+    ]
+    for root in search_roots:
+        if not root.is_dir():
+            continue
+        try:
+            for img in root.rglob("picosoul-persistence.img"):
+                try:
+                    if img.is_file() and img.stat().st_size >= 256 * 1024 * 1024:
+                        return True, str(img)
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return False, ""
+
+
 def _list_usb_disks() -> list[dict[str, str]]:
     """Candidate whole disks for persistence (prefer USB/removable)."""
     code, out, _ = run_cmd(
@@ -182,6 +240,38 @@ def _offer_make_persistence() -> bool:
     """Ask to create persistence + optional reboot. Returns True if created/stopping."""
     if _persistence_active():
         return False
+
+    # Persistence already on the stick, but this boot skipped it (plain PicoSoul).
+    exists, where = _persistence_volume_exists()
+    if exists:
+        print("", flush=True)
+        print("━━ USB persistence ━━", flush=True)
+        print(f"  Persistence already exists ({where}).", flush=True)
+        if not _persistence_on_cmdline():
+            print(
+                "  This boot is without persistence — settings will not be saved.",
+                flush=True,
+            )
+            print(
+                "  Reboot and choose GRUB:  PicoSoul (persistence)",
+                flush=True,
+            )
+            if _ask_yn("Reboot now into persistence?"):
+                print("  Syncing disks…", flush=True)
+                run_cmd(["sync"], timeout=120)
+                run_cmd(["sudo", "sync"], timeout=120)
+                print(
+                    "  Rebooting… At GRUB choose: PicoSoul (persistence)",
+                    flush=True,
+                )
+                run_cmd(["sudo", "reboot"], timeout=30)
+                return True
+            print(
+                "  OK — continuing without persistence for this session only.",
+                flush=True,
+            )
+        return False
+
     helper = which("picosoul-make-persistence")
     if not helper:
         return False
@@ -1426,9 +1516,15 @@ def run_first_run_setup(
         except OSError:
             pass
     else:
-        print("Persistence: NOT active — settings may reset on reboot.")
-        print("  (Agent already offered setup at start; re-run after: sudo reboot)")
-        print("  Or: sudo picosoul-make-persistence /dev/sdX && sudo reboot")
+        exists, where = _persistence_volume_exists()
+        if exists:
+            print("Persistence: present on USB but not mounted this boot.")
+            print(f"  ({where})")
+            print("  Reboot → GRUB: PicoSoul (persistence)")
+        else:
+            print("Persistence: NOT active — settings may reset on reboot.")
+            print("  (Agent already offered setup at start; re-run after: sudo reboot)")
+            print("  Or: sudo picosoul-make-persistence /dev/sdX && sudo reboot")
     if not _network_ready():
         print("Network/DNS not ready — downloads/apt will be skipped until you connect Wi‑Fi.")
     print("")
@@ -1511,6 +1607,10 @@ def run_first_run_setup(
     print("")
     print("First-run setup finished. (Re-run prompts later with: picosoul-agent --first-run)")
     if not _persistence_active():
-        print("Reminder: without a persistence partition, this setup resets on reboot.")
-        print("  sudo picosoul-make-persistence /dev/sdX && sudo reboot")
+        exists, _where = _persistence_volume_exists()
+        if exists:
+            print("Reminder: persistence exists — reboot → GRUB: PicoSoul (persistence)")
+        else:
+            print("Reminder: without a persistence partition, this setup resets on reboot.")
+            print("  sudo picosoul-make-persistence /dev/sdX && sudo reboot")
     print("")
