@@ -1,0 +1,34 @@
+#!/bin/sh
+# Fix persistence-corrupted host.conf / missing hostname.
+#
+# glibc error looks like:
+#   /etc/host.conf: line N: bad command `picosoul'
+# (hostname was written into host.conf; it belongs only in /etc/hosts)
+
+# Always restore a minimal valid host.conf (only order/multi are safe on Bookworm)
+for conf in /etc/host.conf /var/etc/host.conf; do
+  dir=$(dirname "$conf")
+  if [ -d "$dir" ] || [ "$conf" = /etc/host.conf ]; then
+    mkdir -p "$dir" 2>/dev/null || true
+    printf '%s\n' \
+      '# PicoSoul — valid glibc host.conf only' \
+      'order hosts,bind' \
+      'multi on' >"$conf" 2>/dev/null || true
+  fi
+done
+
+hn=$(hostname 2>/dev/null || echo picosoul)
+[ -n "$hn" ] || hn=picosoul
+if [ -f /etc/hosts ]; then
+  if ! grep -qE "[[:space:]]${hn}([[:space:]]|$)" /etc/hosts 2>/dev/null; then
+    printf '%s\n' "127.0.0.1 localhost ${hn}" >>/etc/hosts 2>/dev/null || true
+  fi
+else
+  printf '%s\n' "127.0.0.1 localhost ${hn}" >/etc/hosts 2>/dev/null || true
+fi
+
+if [ -x /usr/local/bin/picosoul-agent ] && [ ! -e /usr/local/bin/picosoul ]; then
+  ln -sf picosoul-agent /usr/local/bin/picosoul 2>/dev/null || true
+fi
+
+exit 0
