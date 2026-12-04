@@ -796,7 +796,14 @@ def _probe_linux_hardware() -> dict[str, Any]:
         "present": bool(shutil.which("bluetoothctl")),
         "last_ok": True,
     }
-    probed["volume"] = {"supported": bool(shutil.which("pactl")), "last_ok": True}
+    probed["volume"] = {
+        "supported": bool(
+            shutil.which("wpctl")
+            or shutil.which("pactl")
+            or shutil.which("amixer")
+        ),
+        "last_ok": True,
+    }
     probed["printers"] = {"supported": bool(shutil.which("lpstat")), "last_ok": True}
     probed["brightness"] = {
         "supported": bool(
