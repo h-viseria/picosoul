@@ -57,4 +57,4 @@ Actions → **Build PicoSoul ISO**:
 The live ISO runs **`python3 -m osagent`** with `PYTHONPATH=vendor:src`.  
 A CI **venv** is not used (Ubuntu Python 3.12 vs Bookworm 3.11 breaks `site-packages`).
 
-Writable data stays outside: `/var/lib/picosoul/{state,models,portable,payload}`.
+Writable data stays outside: `/var/lib/picosoul` (or `PICOSOUL_STATE_DIR`): inventory, learned intents, downloaded Linux `llama-server`, models, portable apps. Never write into the squashfs payload mount.
