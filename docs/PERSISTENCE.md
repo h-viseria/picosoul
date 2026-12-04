@@ -96,3 +96,36 @@ df -h /var/lib/picosoul
 ```
 
 If the agent prints “no live persistence mount detected”, run `picosoul-make-persistence`, reboot, and pick **PicoSoul (persistence)**.
+
+## Repair: EXT4 aborted journal / remount read-only
+
+After a payload update reboot (or power loss), the kernel may log:
+
+```text
+EXT4-fs error (device sdb3): Detected aborted journal
+EXT4-fs (sdb3): Remounting filesystem read-only
+```
+
+That is the **persistence** volume (`LABEL=persistence`), not the ISO. Settings/apps freeze until repaired.
+
+**Fix (keep your data when possible):**
+
+1. Reboot → GRUB → **PicoSoul** (the entry *without* “persistence”).
+2. Open a terminal and run:
+
+```bash
+sudo picosoul-repair-persistence
+# same as: sudo fsck -y /dev/disk/by-label/persistence
+sudo reboot
+```
+
+3. At GRUB choose **PicoSoul (persistence)**.
+
+If `fsck` cannot repair it, recreate persistence (Wi‑Fi/apps/payload on that volume are lost; re-download payload after):
+
+```bash
+sudo picosoul-make-persistence /dev/sdX   # whole disk, e.g. sdb
+sudo reboot
+```
+
+Newer ISOs run `persistence-fsck` on persistence boots and sync disks before update reboots to reduce this.
