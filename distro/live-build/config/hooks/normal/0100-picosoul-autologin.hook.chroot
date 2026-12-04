@@ -40,3 +40,17 @@ chmod +x /usr/local/bin/picosoul-xsession 2>/dev/null || true
 # sudo without password for admin-mode package installs (still one user)
 echo 'picosoul ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/picosoul
 chmod 440 /etc/sudoers.d/picosoul
+
+# video group → backlight sysfs via udev rule
+if getent group video >/dev/null 2>&1; then
+  if id picosoul >/dev/null 2>&1; then
+    usermod -aG video picosoul 2>/dev/null || true
+  fi
+  # live-config may create the user later — ensure skel note / default groups
+  if [ -f /etc/adduser.conf ]; then
+    sed -i 's/^#\?EXTRA_GROUPS=.*/EXTRA_GROUPS="video audio plugdev netdev sudo"/' \
+      /etc/adduser.conf 2>/dev/null || true
+    sed -i 's/^#\?ADD_EXTRA_GROUPS=.*/ADD_EXTRA_GROUPS=1/' \
+      /etc/adduser.conf 2>/dev/null || true
+  fi
+fi
