@@ -46,6 +46,8 @@ fonts-unifont
 fontconfig
 xdg-utils
 x11-xserver-utils
+# Default sound/video player (user can pick via picosoul-setup-defaults)
+vlc
 # optional: used at image-build time if present in chroot
 python3-pil
 
