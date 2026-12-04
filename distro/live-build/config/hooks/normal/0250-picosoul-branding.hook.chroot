@@ -12,12 +12,9 @@ printf '%s\n' 'PicoSoul \\n \\l' >/etc/issue.net 2>/dev/null || true
 mkdir -p /etc/motd.d
 printf '%s\n' 'PicoSoul — at your service.' >/etc/motd
 
-# Hostname belongs in /etc/hosts — NEVER as a bare line in /etc/host.conf
-# (glibc: "/etc/host.conf: bad command `picosoul'").
-printf '%s\n' \
-  '# PicoSoul — valid glibc host.conf only' \
-  'order hosts,bind' \
-  'multi on' >/etc/host.conf
+# Hostname belongs in /etc/hosts — NEVER in host.conf (no # comments either;
+# some libc builds treat "PicoSoul" / hostname lines as bad commands).
+printf '%s\n' 'order hosts,bind' 'multi on' >/etc/host.conf
 if [ -f /etc/hosts ]; then
   if ! grep -qE '[[:space:]]picosoul([[:space:]]|$)' /etc/hosts 2>/dev/null; then
     printf '%s\n' '127.0.0.1 localhost picosoul' >>/etc/hosts
@@ -25,6 +22,14 @@ if [ -f /etc/hosts ]; then
 else
   printf '%s\n' '127.0.0.1 localhost picosoul' >/etc/hosts
 fi
+# Guaranteed-valid fontconfig (Brave/Chromium)
+mkdir -p /etc/fonts
+printf '%s\n' \
+  '<?xml version="1.0"?>' \
+  '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">' \
+  '<fontconfig>' \
+  '  <include ignore_missing="yes">conf.d</include>' \
+  '</fontconfig>' >/etc/fonts/fonts.conf
 chmod +x /usr/local/bin/picosoul-fix-netconf 2>/dev/null || true
 if [ -x /usr/local/bin/picosoul-fix-netconf ]; then
   /usr/local/bin/picosoul-fix-netconf || true
@@ -102,6 +107,7 @@ fi
 chmod +x /usr/local/bin/picosoul-make-persistence 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-repair-persistence 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-fix-netconf 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-setup-llm 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-xsession 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-icewm-startup 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-sync-session 2>/dev/null || true
