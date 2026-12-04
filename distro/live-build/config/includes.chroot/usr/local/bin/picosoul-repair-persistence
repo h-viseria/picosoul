@@ -1,0 +1,35 @@
+#!/bin/sh
+# Repair a persistence volume that remounted read-only after an aborted journal.
+# Boot **without** persistence first (GRUB: PicoSoul), then run:
+#   sudo picosoul-repair-persistence
+#   sudo reboot
+# Then choose: PicoSoul (persistence)
+set -e
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Run as root: sudo $0"
+  exit 1
+fi
+
+echo "Looking for LABEL=persistence …"
+PART="$(blkid -L persistence 2>/dev/null || true)"
+if [ -z "$PART" ]; then
+  echo "No partition/file labeled persistence found."
+  echo "If you use Ventoy image: mount the Ventoy data volume, then:"
+  echo "  sudo losetup -f --show /path/to/picosoul-persistence.img"
+  echo "  sudo fsck -y /dev/loopN"
+  echo "  sudo losetup -d /dev/loopN"
+  exit 1
+fi
+
+echo "Found: $PART"
+# Must not be mounted rw for a proper repair
+for m in $(findmnt -n -o TARGET "$PART" 2>/dev/null || true); do
+  echo "Unmounting $m …"
+  umount "$m" 2>/dev/null || umount -l "$m" || true
+done
+
+echo "Running fsck -y $PART …"
+fsck -y "$PART" || true
+echo "Done. Reboot and choose: PicoSoul (persistence)"
+echo "  sudo reboot"
