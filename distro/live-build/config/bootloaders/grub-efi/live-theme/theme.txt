@@ -1,4 +1,7 @@
 # PicoSoul GRUB — blue desktop, light menu text, WHITE selection (readable)
+# desktop-image is required: Bookworm GRUB bugs on desktop-color alone
+# ("null src bitmap in grub_video_bitmap_create_scaled").
+desktop-image: "background.png"
 desktop-color: "#1565C0"
 title-color: "#ffffff"
 title-font: "DejaVu Sans Bold 20"
