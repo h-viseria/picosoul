@@ -255,13 +255,21 @@ def _repair_linux_browser_env() -> None:
         fraw = fonts.read_text(encoding="utf-8", errors="replace") if fonts.is_file() else ""
     except OSError:
         fraw = ""
-    if "<fontconfig" not in fraw:
+    # Stub without <dir> leaves fontconfig with no fonts → IceWM/Xft can crash
+    if "<fontconfig" not in fraw or "<dir" not in fraw:
         _write_root(
             "/etc/fonts/fonts.conf",
             '<?xml version="1.0"?>\n'
             '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n'
             "<fontconfig>\n"
+            "  <dir>/usr/share/fonts</dir>\n"
+            "  <dir>/usr/local/share/fonts</dir>\n"
+            '  <dir prefix="xdg">fonts</dir>\n'
+            "  <dir>~/.fonts</dir>\n"
+            "  <cachedir>/var/cache/fontconfig</cachedir>\n"
+            '  <cachedir prefix="xdg">fontconfig</cachedir>\n'
             '  <include ignore_missing="yes">conf.d</include>\n'
+            '  <include ignore_missing="yes">local.conf</include>\n'
             "</fontconfig>\n",
         )
 
