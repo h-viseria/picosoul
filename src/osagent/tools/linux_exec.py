@@ -18,6 +18,17 @@ def which(*names: str) -> str | None:
     return None
 
 
+def is_wsl() -> bool:
+    """True only inside Windows Subsystem for Linux — not bare-metal PicoSoul."""
+    if os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"):
+        return True
+    try:
+        text = open("/proc/version", encoding="utf-8", errors="replace").read().lower()
+    except OSError:
+        return False
+    return "microsoft" in text or "wsl" in text
+
+
 def run_cmd(
     argv: list[str],
     *,
