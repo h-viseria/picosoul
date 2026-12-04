@@ -186,6 +186,12 @@ def offer_payload_update() -> None:
         return
 
     print(f"  Updated persistent payload → {remote_ver}")
+    # Flush USB persistence before reboot — unclean reboot aborts the ext4 journal
+    # and remounts read-only (EXT4-fs error on next boot).
+    print("  Syncing disks…")
+    run_cmd(["sync"], timeout=120)
+    run_cmd(["sudo", "sync"], timeout=120)
     print("  Reboot to use it: sudo reboot")
     if _ask_yn("Reboot now?"):
+        run_cmd(["sudo", "sync"], timeout=120)
         run_cmd(["sudo", "reboot"], timeout=30)
