@@ -22,25 +22,30 @@ need **no** LLM.
 If you meant **Gemma** vs **Llama**: pick **Llama 3.2 1B** (or Qwen 1.5B), not a
 big Gemma.
 
-## Switch on the stick
+## Default (current payload)
 
-Edit `/var/lib/picosoul/config/config.local.toml` (or payload
-`config/config.local.toml`) and restart the agent:
+Payload `config.local.toml` now points at **Qwen2.5-1.5B**. Rebuild/redeploy the
+payload, then restart the agent — it should **ask to download** the 1.5B file
+(the old 4B GGUF is a different filename and is left unused).
 
-```toml
+### Already have the old 4B and still see it?
+
+Persistence may still be running an **old** squashfs, or a sticky override.
+
+```bash
+# Force the 1.5B path on this stick (survives reboot; overrides payload)
+sudo tee /var/lib/picosoul/config.local.toml <<'EOF'
 [llm.local]
 model_name = "Qwen2.5-1.5B-Instruct (Q4_K_M)"
 model_path = "/var/lib/picosoul/models/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
 download_url = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
 download_on_missing = true
 extra_args = "-c 4096 -ngl 0 -t 2"
-```
-
-Then:
-
-```bash
+EOF
 pkill -f llama-server
-# restart picosoul-agent — say Yes to download the smaller GGUF
+# restart picosoul-agent — answer Yes to download
 ```
+
+Check what the agent loaded: the startup line `local-llama: model_path=...`.
 
 Or use cloud: `provider = "api"` with an API key (instant on weak hardware).
