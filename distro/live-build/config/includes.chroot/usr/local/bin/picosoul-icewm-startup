@@ -1,5 +1,6 @@
 #!/bin/sh
 # System-owned IceWM startup (ISO always wins over stale persistence copies).
+# Keep this light — heavy work (agent bootstrap) must NOT run here.
 WALL=/usr/share/picosoul/wallpaper.png
 BLUE="#1565C0"
 
@@ -7,24 +8,29 @@ if command -v picosoul-fix-netconf >/dev/null 2>&1; then
   picosoul-fix-netconf >/dev/null 2>&1 || sudo -n picosoul-fix-netconf >/dev/null 2>&1 || true
 fi
 
-# --- Brand + agent first (no artificial sleep — E1/USB boots feel much faster) ---
+# Root colour immediately (icewm-session already started icewmbg from prefs)
 if command -v xsetroot >/dev/null 2>&1; then
   xsetroot -solid "$BLUE" 2>/dev/null || true
 fi
+
+# Refresh wallpaper via correct icewmbg flags (Bookworm: -p=replace, -i=image, -k=color)
+# Never use legacy "-solid" or "icewmbg -p $FILE" ( -p means --replace, not path).
 if command -v icewmbg >/dev/null 2>&1; then
-  if [ -f "$WALL" ]; then
-    icewmbg -p "$WALL" >/dev/null 2>&1 &
+  if [ -s "$WALL" ] && [ "$(wc -c <"$WALL" 2>/dev/null || echo 0)" -gt 1024 ]; then
+    icewmbg -p -i "$WALL" -k "$BLUE" -a 1 >/dev/null 2>&1 &
   else
-    icewmbg -solid "$BLUE" >/dev/null 2>&1 &
+    icewmbg -p -k "$BLUE" >/dev/null 2>&1 &
   fi
 fi
 
+# Agent terminal — only if wrapper exists (payload bootstrap happens inside)
 if command -v picosoul-agent >/dev/null 2>&1; then
   env LANG="${LANG:-C.UTF-8}" LC_ALL="${LC_ALL:-C.UTF-8}" \
     xterm -u8 -fa DejaVuSansMono -fs 12 -T "PicoSoul" -geometry 100x32+80+80 \
     -bg "#0D47A1" -fg "#FFFFFF" -e picosoul-agent &
 fi
 
+# Desktop icons via PCManFM (IceWM does not own icons)
 if command -v pcmanfm >/dev/null 2>&1; then
   mkdir -p "$HOME/.config/pcmanfm/default" 2>/dev/null || true
   printf '%s\n' \
@@ -39,10 +45,13 @@ if command -v pcmanfm >/dev/null 2>&1; then
     'show_trash=0' \
     'show_mounts=0' \
     >"$HOME/.config/pcmanfm/default/desktop-items-0.conf" 2>/dev/null || true
-  pcmanfm --desktop -d >/dev/null 2>&1 &
+  # Avoid a second desktop manager fight if one is already running
+  if ! pgrep -u "$(id -u)" -x pcmanfm >/dev/null 2>&1; then
+    pcmanfm --desktop -d >/dev/null 2>&1 &
+  fi
 fi
 
-# Everything below is deferred so the desktop appears ASAP on slow CPUs/USB
+# Deferred: audio + Wi‑Fi (never block IceWM)
 (
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service \
@@ -78,13 +87,10 @@ fi
   fi
 ) &
 
-# Desktop icons for installed apps + LLM setup / Default apps
+# Desktop icons — lightweight shell only (NEVER picosoul-agent / bootstrap here)
 (
-  sleep 4
-  if command -v picosoul-agent >/dev/null 2>&1; then
-    picosoul-agent --sync-desktop-icons >/dev/null 2>&1 || true
-  elif [ -x /usr/local/bin/picosoul-sync-desktop-icons ]; then
+  sleep 5
+  if [ -x /usr/local/bin/picosoul-sync-desktop-icons ]; then
     /usr/local/bin/picosoul-sync-desktop-icons >/dev/null 2>&1 || true
   fi
 ) &
-
