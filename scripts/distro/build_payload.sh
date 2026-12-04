@@ -69,10 +69,13 @@ cat "$STAGE/requirements.txt"
 
 mkdir -p "$STAGE/config"
 printf '%s\n' \
-  '# PicoSoul payload overrides' \
+  '# PicoSoul payload overrides (1.5B default — 4B is too slow on E1/4GB)' \
   '[llm.local]' \
-  'model_path = "/var/lib/picosoul/models/Qwen3.5-4B-Q4_K_M.gguf"' \
+  'model_name = "Qwen2.5-1.5B-Instruct (Q4_K_M)"' \
+  'model_path = "/var/lib/picosoul/models/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"' \
+  'download_url = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"' \
   'download_on_missing = true' \
+  'extra_args = "-c 4096 -ngl 0 -t 2"' \
   '' \
   '[first_run]' \
   'enabled = true' \
