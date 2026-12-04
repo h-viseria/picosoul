@@ -44,9 +44,13 @@ Inventory maps packages/services/network → tool ids (`system.inventory.capabil
 
 ## Using an LLM from WSL
 
-`external/llama.cpp` currently ships **Windows** `llama-server.exe`. That binary **cannot** run inside WSL. The GGUF can be shared; the server must be Linux-native or run on Windows.
+`external/llama.cpp` often ships only **Windows** `llama-server.exe`. That binary **cannot** run inside WSL or PicoSoul live. The GGUF can be shared; the server must be Linux-native or run on Windows.
 
-1. **Point at Windows llama-server** (recommended for now):
+On Linux, the agent can **download** the official ubuntu-x64 `llama-server` into `/var/lib/picosoul/llama.cpp` (or `PICOSOUL_STATE_DIR`) when you answer Yes at the prompt.
+
+1. **Download Linux llama-server** (PicoSoul / WSL): answer Yes when prompted, or place `llama-server` under `/var/lib/picosoul/llama.cpp` / PATH.
+
+2. **Point at Windows llama-server**:
    - On Windows: start `release/osagent.exe` (or `llama-server.exe` on port 8080).
    - In WSL: `grep nameserver /etc/resolv.conf | awk '{print $2}'`
    - Edit `config/config.local.toml`:
@@ -60,9 +64,7 @@ host = "172.x.x.x"   # nameserver IP from resolv.conf
 port = 8080
 ```
 
-2. **API provider** — set `provider = "api"` and `OPENAI_API_KEY`.
-
-3. **Native Linux llama-server** — build/install `llama-server` (ELF) into `external/llama.cpp` or PATH.
+3. **API provider** — set `provider = "api"` and `OPENAI_API_KEY`.
 
 Everyday questions like disk/home/packages should hit **intents** and never need the LLM.
 
