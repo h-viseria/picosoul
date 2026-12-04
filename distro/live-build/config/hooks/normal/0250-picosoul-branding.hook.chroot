@@ -22,18 +22,19 @@ if [ -f /etc/hosts ]; then
 else
   printf '%s\n' '127.0.0.1 localhost picosoul' >/etc/hosts
 fi
-# Guaranteed-valid fontconfig (Brave/Chromium)
-mkdir -p /etc/fonts
-printf '%s\n' \
-  '<?xml version="1.0"?>' \
-  '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">' \
-  '<fontconfig>' \
-  '  <include ignore_missing="yes">conf.d</include>' \
-  '</fontconfig>' >/etc/fonts/fonts.conf
+# fonts.conf: NEVER replace a working Debian config with a stub (missing <dir>
+# entries → no fonts → IceWM/Xft can crash). Only repair via fix-netconf.
 chmod +x /usr/local/bin/picosoul-fix-netconf 2>/dev/null || true
 if [ -x /usr/local/bin/picosoul-fix-netconf ]; then
   /usr/local/bin/picosoul-fix-netconf || true
 fi
+# If fonts.conf is still a broken stub (no <dir>), restore full config
+if [ -f /etc/fonts/fonts.conf ] && ! grep -q '<dir' /etc/fonts/fonts.conf 2>/dev/null; then
+  if [ -f /etc/fonts/fonts.conf.dpkg-dist ]; then
+    cp -f /etc/fonts/fonts.conf.dpkg-dist /etc/fonts/fonts.conf
+  fi
+fi
+
 
 WALL=/usr/share/picosoul/wallpaper.png
 mkdir -p /usr/share/picosoul
@@ -88,16 +89,48 @@ if command -v update-alternatives >/dev/null 2>&1 && [ -s "$WALL" ]; then
     desktop-background "$WALL" 100 2>/dev/null || true
   update-alternatives --set desktop-background "$WALL" 2>/dev/null || true
 fi
-# IceWM packaged themes sometimes ship a default image — neutralize common paths
+# Neutralize stock IceWM theme backgrounds — NEVER copy a PNG onto a .jpg
+# path (gdk-pixbuf JPEG loader can SEGV → IceWM crash loop).
 for stock in \
-  /usr/share/icewm/themes/default/default.jpg \
   /usr/share/icewm/themes/default/default.png \
-  /usr/share/icewm/themes/IceWM/default.jpg
+  /usr/share/icewm/themes/IceWM/default.png
 do
   if [ -f "$stock" ] && [ -s "$WALL" ]; then
     cp -f "$WALL" "$stock" 2>/dev/null || true
   fi
 done
+# Replace .jpg stock art with a tiny valid JPEG (solid brand blue), not a PNG
+python3 - <<'PY' || true
+from pathlib import Path
+paths = [
+    Path("/usr/share/icewm/themes/default/default.jpg"),
+    Path("/usr/share/icewm/themes/IceWM/default.jpg"),
+    Path("/usr/share/icewm/themes/default/IceWM.jpg"),
+]
+# Minimal 1x1 JPEG (#1565C0) — always valid for JPEG loaders
+jpeg = bytes([
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+    0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43,
+    0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09,
+    0x09, 0x08, 0x0A, 0x0C, 0x14, 0x0D, 0x0C, 0x0B, 0x0B, 0x0C, 0x19, 0x12,
+    0x13, 0x0F, 0x14, 0x1D, 0x1A, 0x1F, 0x1E, 0x1D, 0x1A, 0x1C, 0x1C, 0x20,
+    0x24, 0x2E, 0x27, 0x20, 0x22, 0x2C, 0x23, 0x1C, 0x1C, 0x28, 0x37, 0x29,
+    0x2C, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1F, 0x27, 0x39, 0x3D, 0x38, 0x32,
+    0x3C, 0x2E, 0x33, 0x34, 0x32, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01,
+    0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4, 0x00, 0x14, 0x10, 0x01, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00,
+    0x7F, 0x46, 0xFF, 0xD9,
+])
+for p in paths:
+    if p.is_file():
+        try:
+            p.write_bytes(jpeg)
+        except OSError:
+            pass
+PY
 
 # Quiet Plymouth / boot text if present
 if [ -d /usr/share/plymouth/themes ]; then
@@ -110,6 +143,7 @@ chmod +x /usr/local/bin/picosoul-fix-netconf 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-setup-llm 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-setup-defaults 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-sync-desktop-icons 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-fix-icewm 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-xsession 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-icewm-startup 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-sync-session 2>/dev/null || true
