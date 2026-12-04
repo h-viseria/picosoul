@@ -37,10 +37,13 @@ icewm
 pcmanfm
 xterm
 dbus-x11
+# Brave/Chromium query battery/display via UPower over D-Bus
+upower
 fonts-liberation
 fonts-dejavu-core
 fonts-dejavu-extra
 fonts-unifont
+fontconfig
 xdg-utils
 x11-xserver-utils
 # optional: used at image-build time if present in chroot
@@ -64,6 +67,10 @@ pipewire-audio
 alsa-utils
 rtkit
 pavucontrol
+# Volume CLI for agent (pipewire-pulse alone does not ship pactl)
+pulseaudio-utils
+# Backlight control (sysfs often needs root; brightnessctl + udev helps)
+brightnessctl
 # optional BT headsets
 libspa-0.2-bluetooth
 
