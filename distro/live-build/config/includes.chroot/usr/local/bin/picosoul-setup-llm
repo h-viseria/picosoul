@@ -1,0 +1,143 @@
+#!/bin/sh
+# Interactive PicoSoul LLM setup — local GGUF vs cloud API.
+# Writes /var/lib/picosoul/config.local.toml (overrides payload defaults).
+set -e
+
+STATE="${PICOSOUL_STATE_DIR:-/var/lib/picosoul}"
+MODELS="${OSAGENT_MODELS_DIR:-$STATE/models}"
+OUT="$STATE/config.local.toml"
+mkdir -p "$STATE" "$MODELS"
+
+ask() {
+  printf '%s' "$1"
+  read -r ans || ans=""
+  printf '%s\n' "$ans"
+}
+
+echo ""
+echo "━━ PicoSoul LLM setup ━━"
+echo "Config will be saved to: $OUT"
+echo ""
+
+mode=$(ask "1) Local model (llama.cpp on this PC)
+2) Cloud API (Google / Groq / OpenRouter / OpenAI)
+Choose [1/2]: ")
+
+case "$mode" in
+  2|cloud|api|c|C)
+    echo ""
+    echo "Cloud providers:"
+    echo "  1) Google Gemini (AI Studio free tier)"
+    echo "  2) Groq (free tier, fast)"
+    echo "  3) OpenRouter (use *:free models)"
+    echo "  4) OpenAI-compatible (custom base URL)"
+    prov=$(ask "Choose [1-4]: ")
+    key=$(ask "Paste API key (stored in $OUT): ")
+    case "$prov" in
+      1|gemini|g|G)
+        base="https://generativelanguage.googleapis.com/v1beta/openai/"
+        model="gemini-2.0-flash"
+        ;;
+      2|groq)
+        base="https://api.groq.com/openai/v1"
+        model="llama-3.1-8b-instant"
+        ;;
+      3|openrouter|or)
+        base="https://openrouter.ai/api/v1"
+        model="meta-llama/llama-3.2-3b-instruct:free"
+        ;;
+      *)
+        base=$(ask "base_url (e.g. https://api.openai.com/v1): ")
+        model=$(ask "model id: ")
+        ;;
+    esac
+    cat >"$OUT" <<EOF
+# Written by picosoul-setup-llm
+[llm]
+provider = "api"
+
+[llm.api]
+base_url = "$base"
+model = "$model"
+api_key = "$key"
+api_key_env = "OPENAI_API_KEY"
+EOF
+    echo ""
+    echo "OK: cloud API configured."
+    echo "Restart the agent (close the PicoSoul terminal and reopen)."
+    ;;
+  *)
+    echo ""
+    echo "Local GGUF models (weak CPUs: prefer 1.5B or smaller):"
+    echo "  1) Qwen2.5-1.5B-Instruct Q4_K_M  (~1.1 GB)  [recommended]"
+    echo "  2) Qwen2.5-0.5B-Instruct Q4_K_M  (~0.4 GB)  [fastest]"
+    echo "  3) Llama-3.2-1B-Instruct Q4_K_M  (~0.8 GB)"
+    echo "  4) Qwen3.5-4B Q4_K_M             (~2.7 GB)  [needs stronger CPU]"
+    pick=$(ask "Choose [1-4]: ")
+    case "$pick" in
+      2)
+        name="Qwen2.5-0.5B-Instruct (Q4_K_M)"
+        file="Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
+        url="https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+        ;;
+      3)
+        name="Llama-3.2-1B-Instruct (Q4_K_M)"
+        file="Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+        url="https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+        ;;
+      4)
+        name="Qwen3.5-4B (Q4_K_M)"
+        file="Qwen3.5-4B-Q4_K_M.gguf"
+        url="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
+        ;;
+      *)
+        name="Qwen2.5-1.5B-Instruct (Q4_K_M)"
+        file="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+        url="https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+        ;;
+    esac
+    path="$MODELS/$file"
+    cat >"$OUT" <<EOF
+# Written by picosoul-setup-llm
+[llm]
+provider = "local"
+
+[llm.local]
+model_name = "$name"
+model_path = "$path"
+download_url = "$url"
+download_on_missing = true
+extra_args = "-c 4096 -ngl 0 -t 2"
+host = "127.0.0.1"
+port = 8080
+native_tools = false
+EOF
+    echo ""
+    echo "OK: local model → $path"
+    if [ ! -f "$path" ]; then
+      dl=$(ask "Download now (~may take a few minutes)? [y/N]: ")
+      case "$dl" in
+        y|Y|yes|YES)
+          if command -v curl >/dev/null 2>&1; then
+            curl -fL --retry 3 -o "$path.partial" "$url" && mv "$path.partial" "$path"
+          elif command -v wget >/dev/null 2>&1; then
+            wget -O "$path.partial" "$url" && mv "$path.partial" "$path"
+          else
+            echo "Need curl or wget."
+            exit 1
+          fi
+          echo "Downloaded: $path"
+          ;;
+        *)
+          echo "Skipped download — agent will offer it on next start."
+          ;;
+      esac
+    else
+      echo "File already present."
+    fi
+    echo "Restart the agent; kill any old llama-server:  pkill -f llama-server"
+    ;;
+esac
+
+echo ""
+echo "Done. File: $OUT"
