@@ -28,7 +28,9 @@ so home, apt packages, NetworkManager Wi‑Fi, and `/var/lib/picosoul` survive r
 
 After creating the partition, reboot and choose **PicoSoul (persistence)** at the
 boot menu (the default entry skips persistence to avoid first-boot mount noise
-when no partition exists yet).
+when no partition exists yet). If persistence already exists and you boot the
+plain **PicoSoul** entry, the agent detects the volume and will **not** offer to
+create it again — it only reminds you to reboot into the persistence entry.
 
 ### Ventoy (data partition fills the whole stick)
 
