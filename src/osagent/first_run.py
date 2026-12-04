@@ -79,6 +79,15 @@ BUNDLES: tuple[BundleOffer, ...] = (
         portable_name_contains=(),
         portable_suffixes=(),
     ),
+    BundleOffer(
+        id="media",
+        title="VLC media player (sound & video)",
+        check_bins=("vlc",),
+        apt_packages=("vlc",),
+        link_name="vlc",
+        portable_name_contains=("vlc",),
+        portable_suffixes=(".appimage",),
+    ),
 )
 
 
@@ -787,6 +796,7 @@ def _icon_for_bundle(
         "brave": "brave-browser",
         "office": "libreoffice-writer",
         "pdf": "evince",
+        "media": "vlc",
     }.get(kind, bundle.link_name)
     return theme
 
@@ -1485,6 +1495,8 @@ def _bundle_enabled(bundle: BundleOffer, fr: FirstRunConfig) -> bool:
         return fr.ask_office
     if bundle.id == "pdf":
         return fr.ask_pdf
+    if bundle.id == "media":
+        return fr.ask_media
     return True
 
 
@@ -1604,8 +1616,52 @@ def run_first_run_setup(
             flavor = info.get("flavor") if isinstance(info.get("flavor"), str) else None
         _ensure_desktop_for_bundle(bundle, hint, flavor=flavor)
 
+    # Suite icons (Writer/Calc/Impress, ArtCraft, VLC, LLM setup, …) if installed
+    try:
+        from osagent.desktop_icons import sync_desktop_icons
+
+        print("")
+        print("• Desktop icons")
+        sync_desktop_icons(quiet=False)
+    except Exception as exc:
+        print(f"  (desktop icon sync: {exc})")
+
+    # Preferred apps for file types (LibreOffice vs ArtCraft, VLC, PhotoCraft)
+    if fr.ask_defaults and (force or "defaults" not in done):
+        print("")
+        print("• Default apps for file types")
+        print("  Office: LibreOffice or ArtCraft (WordCraft/GridCraft/DeckCraft)")
+        print("  Photos: PhotoCraft (ArtCraft)  |  Sound & video: VLC")
+        print("  PDF: Evince or PdfCraft")
+        if _ask_yn("  Review / edit default apps now?"):
+            try:
+                from osagent.defaults_apps import interactive_setup
+
+                interactive_setup()
+                done["defaults"] = {"via": "wizard"}
+            except Exception as exc:
+                print(f"  Defaults setup failed: {exc}")
+                skipped["defaults"] = {"reason": str(exc)}
+        else:
+            # Seed recommended defaults + apply MIME when tools exist
+            try:
+                from osagent.defaults_apps import apply_xdg_defaults, load_prefs, save_prefs
+
+                prefs = load_prefs()
+                save_prefs(prefs)
+                apply_xdg_defaults(prefs)
+                done["defaults"] = {"via": "seeded"}
+                print("  Seeded recommended defaults (say 'edit default apps' anytime).")
+            except Exception:
+                skipped["defaults"] = {"reason": "declined"}
+        state["done"] = done
+        state["skipped"] = skipped
+        _save_state(state)
+
     print("")
     print("First-run setup finished. (Re-run prompts later with: picosoul-agent --first-run)")
+    print("Default apps anytime: say 'show default apps' / 'edit default apps'")
+    print("  or run: picosoul-setup-defaults")
     if not _persistence_active():
         exists, _where = _persistence_volume_exists()
         if exists:
