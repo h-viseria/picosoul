@@ -28,4 +28,23 @@ if [ -f "$USER_HOME/.profile" ]; then
     "$USER_HOME/.profile" 2>/dev/null || true
 fi
 
+# Ensure Desktop helpers (LLM setup, Default apps) exist
+mkdir -p "$USER_HOME/Desktop"
+if [ -d /etc/skel/Desktop ]; then
+  for f in /etc/skel/Desktop/picosoul-*.desktop; do
+    [ -f "$f" ] || continue
+    base=$(basename "$f")
+    if [ ! -f "$USER_HOME/Desktop/$base" ]; then
+      cp -f "$f" "$USER_HOME/Desktop/$base" 2>/dev/null || true
+    fi
+    chmod +x "$USER_HOME/Desktop/$base" 2>/dev/null || true
+  done
+fi
+# Refresh icons for anything installed (LibreOffice, VLC, ArtCraft, …)
+if command -v picosoul-sync-desktop-icons >/dev/null 2>&1; then
+  picosoul-sync-desktop-icons >/dev/null 2>&1 || true
+elif command -v picosoul-agent >/dev/null 2>&1; then
+  picosoul-agent --sync-desktop-icons >/dev/null 2>&1 || true
+fi
+
 exit 0
