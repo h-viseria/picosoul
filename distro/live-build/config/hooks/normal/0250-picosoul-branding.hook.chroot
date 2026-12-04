@@ -108,7 +108,17 @@ chmod +x /usr/local/bin/picosoul-make-persistence 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-repair-persistence 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-fix-netconf 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-setup-llm 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-setup-defaults 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-sync-desktop-icons 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-xsession 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-icewm-startup 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-sync-session 2>/dev/null || true
+# Skel Desktop launchers (LLM setup, Default apps)
+chmod +x /etc/skel/Desktop/*.desktop 2>/dev/null || true
+if [ -d /home/picosoul ]; then
+  mkdir -p /home/picosoul/Desktop
+  cp -a /etc/skel/Desktop/. /home/picosoul/Desktop/ 2>/dev/null || true
+  chown -R picosoul:picosoul /home/picosoul/Desktop 2>/dev/null || true
+  chmod +x /home/picosoul/Desktop/*.desktop 2>/dev/null || true
+fi
 chmod +x /etc/skel/.icewm/startup 2>/dev/null || true
