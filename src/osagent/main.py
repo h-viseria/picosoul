@@ -53,6 +53,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Skip first-run app setup prompts",
     )
+    p.add_argument(
+        "--setup-defaults",
+        action="store_true",
+        help="Show/edit default apps for file types (LibreOffice, ArtCraft, VLC, …)",
+    )
+    p.add_argument(
+        "--sync-desktop-icons",
+        action="store_true",
+        help="Create Desktop icons for installed apps + LLM setup",
+    )
     return p.parse_args(argv)
 
 
@@ -77,6 +87,19 @@ def main(argv: list[str] | None = None) -> int:
     print(f"osagent {__version__} | {platform_summary()}")
     print(f"platform catalog: {host.value}")
     print(f"llm.provider: {cfg.llm.provider}")
+
+    if args.setup_defaults:
+        from osagent.defaults_apps import interactive_setup
+
+        interactive_setup()
+        return 0
+
+    if args.sync_desktop_icons:
+        from osagent.desktop_icons import sync_desktop_icons
+
+        paths = sync_desktop_icons(quiet=False)
+        print(f"Desktop icons updated ({len(paths)}).")
+        return 0
 
     # Wi‑Fi (if offline) + optional apps — before any LLM/model work
     if args.once is None:
