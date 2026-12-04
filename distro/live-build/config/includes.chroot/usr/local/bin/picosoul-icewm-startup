@@ -3,6 +3,10 @@
 WALL=/usr/share/picosoul/wallpaper.png
 BLUE="#1565C0"
 
+if command -v picosoul-fix-netconf >/dev/null 2>&1; then
+  picosoul-fix-netconf >/dev/null 2>&1 || sudo -n picosoul-fix-netconf >/dev/null 2>&1 || true
+fi
+
 # --- Brand root window IMMEDIATELY ---
 if command -v xsetroot >/dev/null 2>&1; then
   xsetroot -solid "$BLUE" 2>/dev/null || true
@@ -74,6 +78,7 @@ if command -v nmcli >/dev/null 2>&1; then
 fi
 
 if command -v picosoul-agent >/dev/null 2>&1; then
-  xterm -fa Monospace -fs 12 -T "PicoSoul" -geometry 100x32+80+80 \
+  env LANG="${LANG:-C.UTF-8}" LC_ALL="${LC_ALL:-C.UTF-8}" \
+    xterm -u8 -fa DejaVuSansMono -fs 12 -T "PicoSoul" -geometry 100x32+80+80 \
     -bg "#0D47A1" -fg "#FFFFFF" -e picosoul-agent &
 fi
