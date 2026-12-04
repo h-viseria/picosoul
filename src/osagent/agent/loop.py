@@ -119,12 +119,18 @@ class Agent:
         return HostOS.UNKNOWN
 
     def _system_prompt(self) -> str:
+        # Local GGUFs have tight context — keep tool lines short so prompt fits in 4k.
+        local = str(getattr(self.cfg.llm, "provider", "")).lower() == "local"
+        max_desc = 48 if local else 90
         lines = []
         for tool in self.tools.list_tools():
             desc = (tool.description or "").replace("\n", " ").strip()
-            if len(desc) > 90:
-                desc = desc[:87] + "..."
-            lines.append(f"- {tool.id}: {desc}")
+            if len(desc) > max_desc:
+                desc = desc[: max_desc - 3] + "..."
+            if local:
+                lines.append(f"- {tool.id}")
+            else:
+                lines.append(f"- {tool.id}: {desc}")
         hints = _ROUTING_LINUX if self._host() == HostOS.LINUX else _ROUTING_WINDOWS
         return (
             SYSTEM_TEMPLATE.replace("{platform}", self.platform_name)
