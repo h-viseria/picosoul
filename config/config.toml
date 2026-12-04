@@ -12,6 +12,7 @@ temperature = 0.2
 
 [llm.local]
 # Display name shown during first-run download prompt
+# On AMD E1 / 4GB RAM prefer Qwen2.5-1.5B (see docs/MODELS.md) — 4B will time out.
 model_name = "Qwen3.5-4B (Q4_K_M)"
 # GGUF path relative to project / release root, or absolute
 model_path = "models/Qwen3.5-4B-Q4_K_M.gguf"
@@ -19,6 +20,10 @@ model_path = "models/Qwen3.5-4B-Q4_K_M.gguf"
 download_on_missing = true
 # Official Unsloth Q4_K_M quant (~2.7 GB) — Apache-2.0 base (Qwen)
 download_url = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
+# Lite alternative (weak CPUs) — paste into config.local.toml:
+#   model_name = "Qwen2.5-1.5B-Instruct (Q4_K_M)"
+#   model_path = "models/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+#   download_url = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
 # llama-server binary is resolved from external/llama.cpp after build
 host = "127.0.0.1"
 port = 8080
