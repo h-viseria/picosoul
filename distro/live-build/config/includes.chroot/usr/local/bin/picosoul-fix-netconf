@@ -4,9 +4,11 @@
 #
 #   /etc/host.conf: bad command `picosoul'
 #   Fontconfig: fonts.conf line 1: Start tag expected
+#
+# IMPORTANT: fonts.conf repair must keep <dir> font paths. A stub with only
+# <include>conf.d</include> leaves fontconfig with no fonts → IceWM can crash.
 
 _write() {
-  # $1=path  rest=lines via stdin
   path=$1
   data=$(cat)
   if [ -w "$path" ] || [ -w "$(dirname "$path")" ]; then
@@ -18,14 +20,29 @@ _write() {
   return 1
 }
 
+_full_fonts_conf() {
+  cat <<'EOF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <dir>/usr/share/fonts</dir>
+  <dir>/usr/local/share/fonts</dir>
+  <dir prefix="xdg">fonts</dir>
+  <dir>~/.fonts</dir>
+  <cachedir>/var/cache/fontconfig</cachedir>
+  <cachedir prefix="xdg">fontconfig</cachedir>
+  <include ignore_missing="yes">conf.d</include>
+  <include ignore_missing="yes">local.conf</include>
+</fontconfig>
+EOF
+}
+
 # glibc host.conf: NO comments (many libc builds do not treat # as comment)
-# Valid directives only: order, multi, trim
 _write /etc/host.conf <<'EOF'
 order hosts,bind
 multi on
 EOF
 
-# Odd overlay path some logs mention
 if [ -d /var/etc ] || [ -e /var/etc/host.conf ]; then
   mkdir -p /var/etc 2>/dev/null || sudo -n mkdir -p /var/etc 2>/dev/null || true
   _write /var/etc/host.conf <<'EOF'
@@ -51,33 +68,34 @@ else
 EOF
 fi
 
-# fonts.conf MUST be XML. Replace anything that is not well-formed.
+# fonts.conf MUST be XML *and* include font directories
 need_fonts=0
 if [ ! -f /etc/fonts/fonts.conf ]; then
   need_fonts=1
 elif ! grep -q '<fontconfig' /etc/fonts/fonts.conf 2>/dev/null; then
   need_fonts=1
 elif grep -qE '^(picosoul|order |multi )' /etc/fonts/fonts.conf 2>/dev/null; then
-  # hostname / host.conf content wrongly copied into fonts.conf
+  need_fonts=1
+elif ! grep -q '<dir' /etc/fonts/fonts.conf 2>/dev/null; then
+  # Stub from earlier PicoSoul fix — breaks IceWM
   need_fonts=1
 fi
 if [ "$need_fonts" -eq 1 ]; then
-  if [ -f /etc/fonts/fonts.conf.dpkg-dist ]; then
+  mkdir -p /etc/fonts 2>/dev/null || sudo -n mkdir -p /etc/fonts 2>/dev/null || true
+  if [ -f /etc/fonts/fonts.conf.dpkg-dist ] && grep -q '<dir' /etc/fonts/fonts.conf.dpkg-dist 2>/dev/null; then
     if [ -w /etc/fonts/fonts.conf ] || [ -w /etc/fonts ]; then
       cp -f /etc/fonts/fonts.conf.dpkg-dist /etc/fonts/fonts.conf 2>/dev/null || true
     else
       sudo -n cp -f /etc/fonts/fonts.conf.dpkg-dist /etc/fonts/fonts.conf 2>/dev/null || true
     fi
   fi
-  if [ ! -f /etc/fonts/fonts.conf ] || ! grep -q '<fontconfig' /etc/fonts/fonts.conf 2>/dev/null; then
-    mkdir -p /etc/fonts 2>/dev/null || sudo -n mkdir -p /etc/fonts 2>/dev/null || true
-    _write /etc/fonts/fonts.conf <<'EOF'
-<?xml version="1.0"?>
-<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
-<fontconfig>
-  <include ignore_missing="yes">conf.d</include>
-</fontconfig>
-EOF
+  if [ ! -f /etc/fonts/fonts.conf ] || ! grep -q '<dir' /etc/fonts/fonts.conf 2>/dev/null; then
+    _full_fonts_conf | _write /etc/fonts/fonts.conf || \
+      _full_fonts_conf | sudo -n tee /etc/fonts/fonts.conf >/dev/null 2>&1 || true
+  fi
+  # Rebuild cache so IceWM sees fonts immediately
+  if command -v fc-cache >/dev/null 2>&1; then
+    fc-cache -f >/dev/null 2>&1 || sudo -n fc-cache -f >/dev/null 2>&1 || true
   fi
 fi
 
@@ -85,7 +103,6 @@ if [ -x /usr/local/bin/picosoul-agent ] && [ ! -e /usr/local/bin/picosoul ]; the
   ln -sf picosoul-agent /usr/local/bin/picosoul 2>/dev/null || true
 fi
 
-# Ensure browser TMP works (Brave puffin mmap errors)
 mkdir -p /tmp /var/tmp 2>/dev/null || true
 chmod 1777 /tmp /var/tmp 2>/dev/null || sudo -n chmod 1777 /tmp /var/tmp 2>/dev/null || true
 
