@@ -13,23 +13,23 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib
 
-from osagent.paths import config_dir, project_root
+from osagent.paths import config_dir, project_root, writable_state_dir
 
 
 @dataclass
 class LocalLLMConfig:
-    model_path: str = "models/Qwen3.5-4B-Q4_K_M.gguf"
-    model_name: str = "Qwen3.5-4B (Q4_K_M)"
-    # Hugging Face resolve URL for first-run download
+    # Default is 1.5B — 4B times out on weak CPUs (AMD E1 / 4GB). See docs/MODELS.md.
+    model_path: str = "models/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+    model_name: str = "Qwen2.5-1.5B-Instruct (Q4_K_M)"
     download_url: str = (
-        "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/"
-        "Qwen3.5-4B-Q4_K_M.gguf"
+        "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/"
+        "qwen2.5-1.5b-instruct-q4_k_m.gguf"
     )
     download_on_missing: bool = True
     host: str = "127.0.0.1"
     port: int = 8080
-    # Larger context needed once many tools are listed in the prompt
-    extra_args: str = "-c 8192 -ngl 0"
+    # Context must be ≥4096 (agent tool catalog exceeds 2048)
+    extra_args: str = "-c 4096 -ngl 0"
     api_path: str = "/v1/chat/completions"
     # Native OpenAI tools often 400 on llama.cpp with many/dotted tool ids.
     # False = use TEXT "TOOL name {json}" protocol (more reliable locally).
@@ -142,9 +142,18 @@ def load_config(explicit: Path | None = None) -> AppConfig:
     cfg_dir = config_dir()
     primary = explicit or (cfg_dir / "config.toml")
     data = _load_toml(primary)
-    local_overlay = cfg_dir / "config.local.toml"
-    if local_overlay.is_file() and explicit is None:
-        data = _deep_merge(data, _load_toml(local_overlay))
+    if explicit is None:
+        # Payload config.local.toml (may be on read-only squashfs)
+        local_overlay = cfg_dir / "config.local.toml"
+        if local_overlay.is_file():
+            data = _deep_merge(data, _load_toml(local_overlay))
+        # Persistence / writable override wins (USB can pin model without rebuilding ISO)
+        try:
+            state_overlay = writable_state_dir() / "config.local.toml"
+        except OSError:
+            state_overlay = Path()
+        if state_overlay.is_file():
+            data = _deep_merge(data, _load_toml(state_overlay))
 
     llm_raw = data.get("llm", {})
     local_raw = llm_raw.get("local", {})
