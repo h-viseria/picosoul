@@ -1,0 +1,17 @@
+#!/bin/sh
+# Refresh ~/Desktop icons for installed apps + LLM setup.
+if command -v picosoul-agent >/dev/null 2>&1; then
+  exec picosoul-agent --sync-desktop-icons "$@"
+fi
+# Payload may not be mounted yet — still ensure LLM setup icon from skel
+DESK="${XDG_DESKTOP_DIR:-$HOME/Desktop}"
+mkdir -p "$DESK" 2>/dev/null || true
+for f in /etc/skel/Desktop/picosoul-*.desktop; do
+  [ -f "$f" ] || continue
+  base=$(basename "$f")
+  if [ ! -f "$DESK/$base" ]; then
+    cp -f "$f" "$DESK/$base" 2>/dev/null || true
+    chmod +x "$DESK/$base" 2>/dev/null || true
+  fi
+done
+exit 0
