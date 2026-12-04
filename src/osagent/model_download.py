@@ -222,6 +222,22 @@ def download_file(url: str, dest: Path) -> None:
     print(f"Saved model to {dest} ({_format_bytes(dest.stat().st_size)})")
 
 
+def _mem_available_mb() -> int | None:
+    try:
+        text = Path("/proc/meminfo").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("MemAvailable:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    return int(parts[1]) // 1024
+                except ValueError:
+                    return None
+    return None
+
+
 def prompt_download(local: LocalLLMConfig, *, auto_yes: bool = False) -> bool:
     name = local.model_name or Path(local.model_path).name
     print(f"Local model not found: {local.model_path}")
@@ -231,6 +247,19 @@ def prompt_download(local: LocalLLMConfig, *, auto_yes: bool = False) -> bool:
     else:
         print("No download_url configured in config.toml — cannot auto-download.")
         return False
+
+    mem = _mem_available_mb()
+    cpus = os.cpu_count() or 0
+    if mem is not None and (mem < 5500 or cpus <= 2):
+        print("")
+        print(
+            "  This machine looks low on RAM/CPU. A 4B model often times out "
+            "even on “Hi” (huge system prompt)."
+        )
+        print(
+            "  Prefer Qwen2.5-1.5B or Llama 3.2 1B — see docs/MODELS.md "
+            "(or set llm.provider = \"api\")."
+        )
 
     if auto_yes:
         return True
