@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -17,9 +18,8 @@ from osagent.providers.openai_compat import OpenAICompatProvider
 
 def find_llama_server() -> Path | None:
     """Locate a llama-server binary that can run on this OS (do not pick .exe under Linux)."""
-    import sys
+    from osagent.paths import llama_bin_dir
 
-    root = external_dir() / "llama.cpp"
     if sys.platform.startswith("linux"):
         names = {"llama-server", "server"}
     elif sys.platform == "darwin":
@@ -27,7 +27,15 @@ def find_llama_server() -> Path | None:
     else:
         names = {"llama-server.exe", "llama-server", "server.exe", "server"}
 
-    if root.is_dir():
+    search_roots: list[Path] = [
+        llama_bin_dir(),
+        Path("/var/lib/picosoul/llama.cpp"),
+        Path.home() / ".local" / "share" / "picosoul" / "llama.cpp",
+        external_dir() / "llama.cpp",
+    ]
+    for root in search_roots:
+        if not root.is_dir():
+            continue
         for path in root.rglob("*"):
             if not path.is_file():
                 continue
@@ -105,29 +113,32 @@ class LocalLlamaProvider(LLMProvider):
                 "or set llm.provider = \"api\" in config/config.toml."
             )
 
-        import sys
-
         server = find_llama_server()
+        if server is None and sys.platform.startswith("linux"):
+            # PicoSoul live / WSL: offer official ubuntu-x64 llama-server download
+            try:
+                from osagent.llama_download import ensure_linux_llama_server
+
+                server = ensure_linux_llama_server(auto_yes=False)
+            except Exception as exc:  # noqa: BLE001
+                print(f"llama-server download helper failed: {exc}", file=sys.stderr)
+                server = None
         if server is None:
             hint = ""
             if sys.platform.startswith("linux"):
                 host_ip = _wsl_windows_host_ip()
                 hint = (
-                    "\nWSL/Linux note: only Windows llama-server.exe is bundled; "
-                    "it cannot run inside Linux.\n"
+                    "\nLinux llama-server is not bundled in the thin payload.\n"
                     "Options:\n"
-                    "  1) Start release/osagent.exe on Windows (starts llama-server), "
-                    "then set in config/config.local.toml:\n"
-                    "       [llm.local]\n"
-                    f"       host = \"{host_ip or 'WINDOWS_HOST_IP'}\"  "
-                    "# from: grep nameserver /etc/resolv.conf\n"
-                    "       port = 8080\n"
-                    "  2) Put a Linux llama-server binary in external/llama.cpp or PATH\n"
-                    "  3) Set llm.provider = \"api\" for a cloud model\n"
+                    "  1) Answer Yes when prompted to download the official ubuntu-x64 build\n"
+                    "  2) Place llama-server in /var/lib/picosoul/llama.cpp or on PATH\n"
+                    "  3) WSL: run Windows osagent.exe and set [llm.local] host to "
+                    f"\"{host_ip or 'WINDOWS_HOST_IP'}\"\n"
+                    "  4) Set llm.provider = \"api\" for a cloud model\n"
                 )
             raise RuntimeError(
-                "llama-server not found for this OS under external/llama.cpp. "
-                "Run: python build.py (on the same OS)" + hint
+                "llama-server not found for this OS. "
+                "Install a native binary or download when prompted." + hint
             )
 
         local = self.cfg.llm.local
@@ -151,7 +162,7 @@ class LocalLlamaProvider(LLMProvider):
             stderr=subprocess.PIPE,
             text=True,
         )
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         while time.time() < deadline:
             if self._healthy():
                 return
