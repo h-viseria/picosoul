@@ -1,0 +1,88 @@
+#!/bin/sh
+# Emergency IceWM recovery — run from a working terminal on a crash loop.
+#   picosoul-fix-icewm
+set -e
+
+BLUE="#1565C0"
+WALL=/usr/share/picosoul/wallpaper.png
+ICE="${HOME}/.icewm"
+mkdir -p "$ICE"
+
+echo "PicoSoul: repairing IceWM config…"
+
+# Fonts first — stub fonts.conf (no <dir>) is a known IceWM crash cause
+if command -v picosoul-fix-netconf >/dev/null 2>&1; then
+  picosoul-fix-netconf >/dev/null 2>&1 || sudo -n picosoul-fix-netconf >/dev/null 2>&1 || true
+fi
+if [ -f /etc/fonts/fonts.conf ] && ! grep -q '<dir' /etc/fonts/fonts.conf 2>/dev/null; then
+  echo "  Restoring fonts.conf (was missing font directories)…"
+  sudo -n tee /etc/fonts/fonts.conf >/dev/null <<'EOF' || true
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <dir>/usr/share/fonts</dir>
+  <dir>/usr/local/share/fonts</dir>
+  <dir prefix="xdg">fonts</dir>
+  <dir>~/.fonts</dir>
+  <cachedir>/var/cache/fontconfig</cachedir>
+  <cachedir prefix="xdg">fontconfig</cachedir>
+  <include ignore_missing="yes">conf.d</include>
+  <include ignore_missing="yes">local.conf</include>
+</fontconfig>
+EOF
+  command -v fc-cache >/dev/null 2>&1 && sudo -n fc-cache -f >/dev/null 2>&1 || true
+fi
+
+# Strip dangerous / unknown prefs; force colour-safe background
+if [ -f /etc/skel/.icewm/preferences ]; then
+  cp -f /etc/skel/.icewm/preferences "$ICE/preferences"
+else
+  printf '%s\n' \
+    "DesktopBackgroundColor=$BLUE" \
+    'DesktopBackgroundImage=""' \
+    'ShowTaskBar=1' \
+    'TaskBarShowTray=1' \
+    'TaskBarEnableSystemTray=1' \
+    >"$ICE/preferences"
+fi
+
+# prefoverride wins over theme — never point at a bad image
+if [ -s "$WALL" ]; then
+  printf '%s\n' \
+    "DesktopBackgroundImage=\"$WALL\"" \
+    "DesktopBackgroundColor=\"$BLUE\"" \
+    'DesktopBackgroundScaled=1' \
+    'DesktopBackgroundCenter=1' \
+    >"$ICE/prefoverride"
+else
+  printf '%s\n' \
+    'DesktopBackgroundImage=""' \
+    "DesktopBackgroundColor=\"$BLUE\"" \
+    >"$ICE/prefoverride"
+fi
+
+# Point startup at the system script
+printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/picosoul-icewm-startup "$@"' \
+  >"$ICE/startup"
+chmod +x "$ICE/startup"
+
+# Soft-reset background daemon
+if command -v icewmbg >/dev/null 2>&1; then
+  icewmbg -q >/dev/null 2>&1 || true
+  if [ -s "$WALL" ]; then
+    icewmbg -p -i "$WALL" -k "$BLUE" -a 1 >/dev/null 2>&1 &
+  else
+    icewmbg -p -k "$BLUE" >/dev/null 2>&1 &
+  fi
+fi
+command -v xsetroot >/dev/null 2>&1 && xsetroot -solid "$BLUE" 2>/dev/null || true
+
+# Restart IceWM in-place if possible
+if command -v icewm >/dev/null 2>&1; then
+  echo "Restarting IceWM…"
+  icewm --replace >/dev/null 2>&1 &
+  echo "Done. If it still loops: log out / reboot after this repair."
+else
+  echo "icewm binary missing."
+  exit 1
+fi
