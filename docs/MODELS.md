@@ -22,6 +22,22 @@ need **no** LLM.
 If you meant **Gemma** vs **Llama**: pick **Llama 3.2 1B** (or Qwen 1.5B), not a
 big Gemma.
 
+## Interactive setup (recommended)
+
+On PicoSoul:
+
+```bash
+picosoul-setup-llm
+```
+
+From the repo (dev):
+
+```bash
+./scripts/distro/setup_llm.sh
+```
+
+Pick **local** (1.5B / 0.5B / Llama 1B / 4B) or **cloud** (Gemini / Groq / OpenRouter / custom), paste a key if needed. Writes `/var/lib/picosoul/config.local.toml`.
+
 ## Default (current payload)
 
 Payload `config.local.toml` now points at **Qwen2.5-1.5B**. Rebuild/redeploy the
