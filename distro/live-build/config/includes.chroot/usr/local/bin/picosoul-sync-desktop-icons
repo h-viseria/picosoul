@@ -1,17 +1,95 @@
 #!/bin/sh
-# Refresh ~/Desktop icons for installed apps + LLM setup.
-if command -v picosoul-agent >/dev/null 2>&1; then
-  exec picosoul-agent --sync-desktop-icons "$@"
+# Refresh ~/Desktop icons. Keep this LIGHT — never bootstrap the agent payload.
+DESK="${XDG_DESKTOP_DIR:-}"
+if [ -z "$DESK" ] && [ -f "$HOME/.config/user-dirs.dirs" ]; then
+  DESK=$(sed -n 's/^XDG_DESKTOP_DIR="\(.*\)"/\1/p' "$HOME/.config/user-dirs.dirs" | head -1)
+  DESK=$(echo "$DESK" | sed "s|\$HOME|$HOME|")
 fi
-# Payload may not be mounted yet — still ensure LLM setup icon from skel
-DESK="${XDG_DESKTOP_DIR:-$HOME/Desktop}"
-mkdir -p "$DESK" 2>/dev/null || true
-for f in /etc/skel/Desktop/picosoul-*.desktop; do
-  [ -f "$f" ] || continue
-  base=$(basename "$f")
-  if [ ! -f "$DESK/$base" ]; then
+[ -n "$DESK" ] || DESK="$HOME/Desktop"
+mkdir -p "$DESK" "$HOME/.local/share/applications" 2>/dev/null || true
+
+# Always ensure helper launchers from skel
+if [ -d /etc/skel/Desktop ]; then
+  for f in /etc/skel/Desktop/picosoul-*.desktop; do
+    [ -f "$f" ] || continue
+    base=$(basename "$f")
     cp -f "$f" "$DESK/$base" 2>/dev/null || true
-    chmod +x "$DESK/$base" 2>/dev/null || true
-  fi
-done
+    cp -f "$f" "$HOME/.local/share/applications/$base" 2>/dev/null || true
+    chmod +x "$DESK/$base" "$HOME/.local/share/applications/$base" 2>/dev/null || true
+    if command -v gio >/dev/null 2>&1; then
+      gio set "$DESK/$base" metadata::trusted true >/dev/null 2>&1 || true
+    fi
+  done
+fi
+
+# Copy vendor .desktop for installed apps onto Desktop (no agent needed)
+pin() {
+  id=$1
+  name=$2
+  shift 2
+  dest="$DESK/picosoul-${id}.desktop"
+  for cand in "$@"; do
+    for root in \
+      /usr/share/applications \
+      /usr/local/share/applications \
+      "$HOME/.local/share/applications"
+    do
+      if [ -f "$root/$cand" ]; then
+        # Rewrite Name= for a clear Desktop label
+        sed "s/^Name=.*/Name=$name/" "$root/$cand" >"$dest" 2>/dev/null || \
+          cp -f "$root/$cand" "$dest" 2>/dev/null || true
+        chmod +x "$dest" 2>/dev/null || true
+        command -v gio >/dev/null 2>&1 && \
+          gio set "$dest" metadata::trusted true >/dev/null 2>&1 || true
+        return 0
+      fi
+    done
+  done
+  # Fallback: PATH binary → minimal launcher
+  bin=
+  for b in "$@"; do
+    # treat non-.desktop args as binary names
+    case "$b" in
+      *.desktop) continue ;;
+      *)
+        if command -v "$b" >/dev/null 2>&1; then
+          bin=$(command -v "$b")
+          break
+        fi
+        ;;
+    esac
+  done
+  [ -n "$bin" ] || return 0
+  printf '%s\n' \
+    '[Desktop Entry]' \
+    'Type=Application' \
+    "Name=$name" \
+    "Exec=$bin" \
+    'Terminal=false' \
+    'Categories=Utility;' \
+    >"$dest"
+  chmod +x "$dest" 2>/dev/null || true
+}
+
+pin libreoffice-writer "LibreOffice Writer" libreoffice-writer.desktop lowriter
+pin libreoffice-calc "LibreOffice Calc" libreoffice-calc.desktop localc
+pin libreoffice-impress "LibreOffice Impress" libreoffice-impress.desktop loimpress
+pin wordcraft "WordCraft" ai.storyteller.wordcraft.desktop wordcraft.desktop wordcraft
+pin gridcraft "GridCraft" ai.storyteller.gridcraft.desktop gridcraft.desktop gridcraft
+pin deckcraft "DeckCraft" ai.storyteller.deckcraft.desktop deckcraft.desktop deckcraft
+pin photocraft "PhotoCraft" ai.storyteller.photocraft.desktop photocraft.desktop photocraft
+pin pdfcraft "PdfCraft" ai.storyteller.pdfcraft.desktop pdfcraft.desktop pdfcraft
+pin evince "Document Viewer" org.gnome.Evince.desktop evince.desktop evince
+pin vlc "VLC media player" vlc.desktop org.videolan.VLC.desktop vlc
+pin firefox "Firefox" firefox-esr.desktop firefox.desktop firefox-esr firefox
+pin brave "Brave" brave-browser.desktop brave.desktop brave-browser brave
+
+# Optional: full Python sync only if payload already mounted (no bootstrap)
+ROOT="${PICOSOUL_PAYLOAD_MOUNT:-/run/picosoul/payload}/opt/picosoul"
+if [ -d "$ROOT/src/osagent" ] && [ -d "$ROOT/vendor" ]; then
+  PYTHONPATH="${ROOT}/vendor:${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}" \
+    python3 -c 'from osagent.desktop_icons import sync_desktop_icons; sync_desktop_icons(quiet=True)' \
+    >/dev/null 2>&1 || true
+fi
+
 exit 0
