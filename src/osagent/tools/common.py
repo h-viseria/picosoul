@@ -223,6 +223,43 @@ def build_tools() -> list[Tool]:
             handler=_find_app,
         ),
         Tool(
+            id="apps.defaults",
+            description=(
+                "Show or edit preferred default apps for file types: documents "
+                "(LibreOffice Writer vs WordCraft/ArtCraft), spreadsheets "
+                "(Calc vs GridCraft), presentations (Impress vs DeckCraft), "
+                "PDF (Evince vs PdfCraft), photos (PhotoCraft), audio/video (VLC). "
+                "action=show|edit|set|apply. For set: category= + app=."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "description": "show | edit | set | apply",
+                        "default": "show",
+                    },
+                    "category": {
+                        "type": "string",
+                        "description": (
+                            "documents|spreadsheets|presentations|pdf|photos|audio|video"
+                        ),
+                    },
+                    "app": {
+                        "type": "string",
+                        "description": "Choice id or label (libreoffice-calc, vlc, photocraft…)",
+                    },
+                    "apply": {
+                        "type": "boolean",
+                        "description": "Also write xdg-mime defaults (Linux)",
+                        "default": True,
+                    },
+                },
+            },
+            confirm=ConfirmLevel.NONE,
+            handler=_apps_defaults,
+        ),
+        Tool(
             id="app.launch",
             description=(
                 "Launch a desktop application by name or path. Resolves aliases "
@@ -243,6 +280,11 @@ def build_tools() -> list[Tool]:
                         "type": "array",
                         "items": {"type": "string"},
                         "description": "Optional arguments",
+                    },
+                    "new_document": {
+                        "type": "boolean",
+                        "description": "Open a new blank document in office apps",
+                        "default": False,
                     },
                 },
                 "required": ["target"],
@@ -271,6 +313,12 @@ def _system_info(_args: dict) -> ToolResult:
         ),
         data=data,
     )
+
+
+def _apps_defaults(args: dict) -> ToolResult:
+    from osagent.defaults_apps import tool_handler
+
+    return tool_handler(args)
 
 
 def _open_path(args: dict) -> ToolResult:
@@ -425,12 +473,19 @@ def _launch_app(args: dict) -> ToolResult:
     if mapped:
         target = mapped
 
+    new_document = bool(args.get("new_document"))
+
     if platform.system() == "Windows":
         from osagent.tools.win_launch import launch_windows_app
 
         return launch_windows_app(target, extra)
 
-    # Linux / macOS: require resolvable binary on PATH or absolute path
+    if platform.system() == "Linux":
+        from osagent.tools.linux_launch import launch_linux_app
+
+        return launch_linux_app(target, extra, new_document=new_document)
+
+    # macOS: require resolvable binary on PATH or absolute path
     path = Path(target).expanduser()
     cmd: list[str]
     if path.is_file():
