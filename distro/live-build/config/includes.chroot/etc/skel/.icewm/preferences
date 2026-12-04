@@ -1,6 +1,5 @@
-# PicoSoul IceWM — blank brand-blue desktop
-# Wallpaper is set by startup (icewmbg); do not set DesktopBackgroundImage here
-# (IceWM errors if the path is missing at parse time).
+# PicoSoul IceWM — brand wallpaper from first paint (avoids stock-image flash)
+DesktopBackgroundImage=/usr/share/picosoul/wallpaper.png
 DesktopBackgroundCenter=1
 DesktopBackgroundScaled=1
 DesktopBackgroundColor=#1565C0
