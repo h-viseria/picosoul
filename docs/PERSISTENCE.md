@@ -99,6 +99,8 @@ df -h /var/lib/picosoul
 
 If the agent prints “no live persistence mount detected”, run `picosoul-make-persistence`, reboot, and pick **PicoSoul (persistence)**.
 
+After a dirty shutdown, prefer GRUB **Utilities → PicoSoul (persistence + fsck)** once (normal persistence boots skip fsck for speed).
+
 ## Repair: EXT4 aborted journal / remount read-only
 
 After a payload update reboot (or power loss), the kernel may log:
