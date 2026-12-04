@@ -23,10 +23,19 @@ if ! grep -q 'startx' /etc/skel/.profile 2>/dev/null; then
 
 # PicoSoul: start minimal GUI on first console login
 if [ -z "$DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
-  exec startx /usr/bin/icewm-session
+  exec startx /usr/local/bin/picosoul-xsession
 fi
 EOF
 fi
+
+# Also fix already-written skel/home profiles from earlier builds
+for profile in /etc/skel/.profile /home/picosoul/.profile; do
+  if [ -f "$profile" ]; then
+    sed -i 's|startx /usr/bin/icewm-session|startx /usr/local/bin/picosoul-xsession|g' \
+      "$profile" 2>/dev/null || true
+  fi
+done
+chmod +x /usr/local/bin/picosoul-xsession 2>/dev/null || true
 
 # sudo without password for admin-mode package installs (still one user)
 echo 'picosoul ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/picosoul
