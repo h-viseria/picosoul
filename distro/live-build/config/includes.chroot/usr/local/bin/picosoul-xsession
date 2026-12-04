@@ -1,17 +1,28 @@
 #!/bin/sh
-# Early X client: paint brand blue before IceWM/PCManFM can flash stock art.
+# Early X client: solid brand colour, then IceWM session.
+# Do NOT start icewmbg here — icewm-session owns it (avoids crash races).
 WALL=/usr/share/picosoul/wallpaper.png
 BLUE="#1565C0"
 
 if command -v xsetroot >/dev/null 2>&1; then
   xsetroot -solid "$BLUE" 2>/dev/null || true
 fi
-if command -v icewmbg >/dev/null 2>&1; then
-  if [ -f "$WALL" ]; then
-    icewmbg -p "$WALL" >/dev/null 2>&1 &
-  else
-    icewmbg -solid "$BLUE" >/dev/null 2>&1 &
-  fi
+
+# Prefer colour + image only when wallpaper file looks present (size > 1KB)
+mkdir -p "$HOME/.icewm" 2>/dev/null || true
+if [ -s "$WALL" ] && [ "$(wc -c <"$WALL" 2>/dev/null || echo 0)" -gt 1024 ]; then
+  printf '%s\n' \
+    "DesktopBackgroundImage=\"$WALL\"" \
+    "DesktopBackgroundColor=\"$BLUE\"" \
+    "DesktopBackgroundScaled=1" \
+    "DesktopBackgroundCenter=1" \
+    >"$HOME/.icewm/prefoverride" 2>/dev/null || true
+else
+  # Colour only — never point IceWM at a bad/missing image (crash loop)
+  printf '%s\n' \
+    'DesktopBackgroundImage=""' \
+    "DesktopBackgroundColor=\"$BLUE\"" \
+    >"$HOME/.icewm/prefoverride" 2>/dev/null || true
 fi
 
 exec /usr/bin/icewm-session "$@"
