@@ -1,30 +1,28 @@
-# PicoSoul IceWM — brand wallpaper from first paint (avoids stock-image flash)
-DesktopBackgroundImage=/usr/share/picosoul/wallpaper.png
+# PicoSoul IceWM — keep prefs conservative (unknown keys can upset some builds)
+
+# Solid brand colour first; image only if the PNG exists (set by xsession/startup)
+DesktopBackgroundColor=#1565C0
 DesktopBackgroundCenter=1
 DesktopBackgroundScaled=1
-DesktopBackgroundColor=#1565C0
-DesktopColor=#1565C0
-DesktopShowIcons=0
-DesktopBorderWidth=0
+# Image path is written to prefoverride by picosoul-xsession when wallpaper is valid
 
-# Minimal chrome — avoid stock “Linux desktop” look
 ShowTaskBar=1
 TaskBarAtTop=0
 TaskBarDoubleHeight=0
 TaskBarShowStartMenu=1
-TaskBarShowWindowButtons=1
+TaskBarShowWindows=1
 TaskBarShowShowDesktopButton=0
 TaskBarShowWindowListMenu=0
 TaskBarShowWorkspaces=0
 TaskBarShowClock=1
 TaskBarShowCPUStatus=0
-# NetStatus is IceWM's own meter — off; real Wi‑Fi is nm-applet in the tray
 TaskBarShowNetStatus=0
 TaskBarShowMailboxStatus=0
 TaskBarShowAPMStatus=0
 TaskBarKeepBelow=0
-# System tray (nm-applet / volume / etc.)
-TaskBarShowWindowTray=1
+# System tray (nm-applet) — Bookworm IceWM name is TaskBarShowTray
+TaskBarShowTray=1
+TaskBarEnableSystemTray=1
 
 ColorDialog=rgb:15/65/C0
 ColorNormalButton=rgb:15/65/C0
@@ -43,4 +41,3 @@ ConfirmLogout=0
 ConfirmShutdown=0
 ConfirmReboot=0
 ToolTipDelay=1000
-ScrollBarStart=0
