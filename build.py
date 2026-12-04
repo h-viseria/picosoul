@@ -432,7 +432,7 @@ def write_placeholders() -> None:
     readme = models / "README.txt"
     if not readme.is_file():
         readme.write_text(
-            "Default: Qwen3.5-4B-Q4_K_M.gguf (downloaded on first run of osagent.exe).\n"
+            "Default: Qwen2.5-1.5B-Instruct-Q4_K_M.gguf (downloaded on first run).\n"
             "Build never deletes *.gguf files under models/ or release/models/.\n",
             encoding="utf-8",
         )
