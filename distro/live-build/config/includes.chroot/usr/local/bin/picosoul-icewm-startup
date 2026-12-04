@@ -7,16 +7,22 @@ if command -v picosoul-fix-netconf >/dev/null 2>&1; then
   picosoul-fix-netconf >/dev/null 2>&1 || sudo -n picosoul-fix-netconf >/dev/null 2>&1 || true
 fi
 
-# --- Brand root window IMMEDIATELY ---
+# --- Brand + agent first (no artificial sleep — E1/USB boots feel much faster) ---
 if command -v xsetroot >/dev/null 2>&1; then
   xsetroot -solid "$BLUE" 2>/dev/null || true
 fi
 if command -v icewmbg >/dev/null 2>&1; then
   if [ -f "$WALL" ]; then
-    icewmbg -p "$WALL" >/dev/null 2>&1
+    icewmbg -p "$WALL" >/dev/null 2>&1 &
   else
-    icewmbg -solid "$BLUE" >/dev/null 2>&1
+    icewmbg -solid "$BLUE" >/dev/null 2>&1 &
   fi
+fi
+
+if command -v picosoul-agent >/dev/null 2>&1; then
+  env LANG="${LANG:-C.UTF-8}" LC_ALL="${LC_ALL:-C.UTF-8}" \
+    xterm -u8 -fa DejaVuSansMono -fs 12 -T "PicoSoul" -geometry 100x32+80+80 \
+    -bg "#0D47A1" -fg "#FFFFFF" -e picosoul-agent &
 fi
 
 if command -v pcmanfm >/dev/null 2>&1; then
@@ -33,28 +39,23 @@ if command -v pcmanfm >/dev/null 2>&1; then
     'show_trash=0' \
     'show_mounts=0' \
     >"$HOME/.config/pcmanfm/default/desktop-items-0.conf" 2>/dev/null || true
-  pcmanfm --desktop-off >/dev/null 2>&1 || true
   pcmanfm --desktop -d >/dev/null 2>&1 &
 fi
 
-sleep 1
-
-if command -v systemctl >/dev/null 2>&1; then
-  systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service \
-    2>/dev/null || true
-  systemctl --user start pipewire pipewire-pulse wireplumber 2>/dev/null || true
-fi
-if ! pgrep -u "$(id -u)" -x pipewire >/dev/null 2>&1; then
-  command -v pipewire >/dev/null 2>&1 && pipewire &
-fi
-if ! pgrep -u "$(id -u)" -x pipewire-pulse >/dev/null 2>&1; then
-  command -v pipewire-pulse >/dev/null 2>&1 && pipewire-pulse &
-fi
-if ! pgrep -u "$(id -u)" -x wireplumber >/dev/null 2>&1; then
-  command -v wireplumber >/dev/null 2>&1 && wireplumber &
-fi
+# Everything below is deferred so the desktop appears ASAP on slow CPUs/USB
 (
-  sleep 3
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service \
+      2>/dev/null || true
+    systemctl --user start pipewire pipewire-pulse wireplumber 2>/dev/null || true
+  fi
+  command -v pipewire >/dev/null 2>&1 && ! pgrep -u "$(id -u)" -x pipewire >/dev/null 2>&1 \
+    && pipewire &
+  command -v pipewire-pulse >/dev/null 2>&1 && ! pgrep -u "$(id -u)" -x pipewire-pulse >/dev/null 2>&1 \
+    && pipewire-pulse &
+  command -v wireplumber >/dev/null 2>&1 && ! pgrep -u "$(id -u)" -x wireplumber >/dev/null 2>&1 \
+    && wireplumber &
+  sleep 2
   if command -v wpctl >/dev/null 2>&1; then
     wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 2>/dev/null || true
     wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.6 2>/dev/null || true
@@ -64,21 +65,15 @@ fi
   fi
 ) &
 
-if command -v picosoul-wifi-unblock >/dev/null 2>&1; then
-  picosoul-wifi-unblock &
-fi
-if command -v nm-applet >/dev/null 2>&1; then
-  if ! pgrep -u "$(id -u)" -x nm-applet >/dev/null 2>&1; then
-    nm-applet >/dev/null 2>&1 &
+(
+  command -v picosoul-wifi-unblock >/dev/null 2>&1 && picosoul-wifi-unblock
+  if command -v nm-applet >/dev/null 2>&1; then
+    if ! pgrep -u "$(id -u)" -x nm-applet >/dev/null 2>&1; then
+      nm-applet >/dev/null 2>&1 &
+    fi
   fi
-fi
-if command -v nmcli >/dev/null 2>&1; then
-  nmcli networking on >/dev/null 2>&1 || true
-  nmcli radio wifi on >/dev/null 2>&1 || true
-fi
-
-if command -v picosoul-agent >/dev/null 2>&1; then
-  env LANG="${LANG:-C.UTF-8}" LC_ALL="${LC_ALL:-C.UTF-8}" \
-    xterm -u8 -fa DejaVuSansMono -fs 12 -T "PicoSoul" -geometry 100x32+80+80 \
-    -bg "#0D47A1" -fg "#FFFFFF" -e picosoul-agent &
-fi
+  if command -v nmcli >/dev/null 2>&1; then
+    nmcli networking on >/dev/null 2>&1 || true
+    nmcli radio wifi on >/dev/null 2>&1 || true
+  fi
+) &
