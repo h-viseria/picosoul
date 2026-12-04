@@ -23,7 +23,7 @@ download_url = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen
 host = "127.0.0.1"
 port = 8080
 # Extra args passed to llama-server (space-separated string)
-# Prefer 4096 on live USB; agent may clamp further when RAM is low.
+# Context must be ≥4096 — the agent tool catalog alone exceeds 2048 tokens.
 # Qwen3.5 needs llama.cpp ≥ b9180 (agent re-downloads if older).
 extra_args = "-c 4096 -ngl 0"
 # OpenAI-compatible chat path on llama-server
