@@ -1,0 +1,13 @@
+[Unit]
+Description=PicoSoul repair host.conf and fonts.conf
+DefaultDependencies=no
+After=local-fs.target
+Before=display-manager.service graphical.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/picosoul-fix-netconf
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
