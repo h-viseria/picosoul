@@ -47,12 +47,13 @@ _ROUTING_WINDOWS = """Routing hints (Windows):
 - If no catalog tool fits → windows.powershell.run
 """
 
-_ROUTING_LINUX = """Routing hints (Linux / WSL / Debian / antiX):
+_ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never windows.* tools):
 - Prefer catalog/intents over LLM for everyday admin (disk, packages, services, firewall, mounts, docker, health).
 - system info / uptime / disk / memory / cpu → linux.system.* / linux.disk.free / files.disk_free / linux.memory.status
 - health / storage / memory / cpu reports → linux.system.health_report|storage_report|memory_report|cpu_report
 - battery → linux.battery.status; bluetooth → linux.bluetooth.list; printers → linux.printers.*
-- brightness / resolution / contrast → linux.display.*; volume/mute → linux.volume.*
+- brightness / resolution / contrast → linux.display.* ONLY (not windows.display.*)
+- volume / mute → linux.volume.* ONLY (wpctl/pactl; not windows.volume.*)
 - apt search/list/install/remove/update/upgradable → linux.packages.*
 - service status/start/stop/restart/list/failed → linux.service.*
 - processes / top / kill → linux.process.* / linux.processes.top
@@ -64,7 +65,7 @@ _ROUTING_LINUX = """Routing hints (Linux / WSL / Debian / antiX):
 - inventory → system.inventory.status|capabilities|refresh
 - If no catalog tool fits → linux.shell.run {{"command":"...","rationale":"..."}}
 - Destructive apt remove / kill / reboot / shutdown require confirmation.
-- WSL often lacks host BT/audio/backlight/printers — tools still answer with a clear message.
+- Bare-metal PicoSoul has real audio/backlight; only WSL lacks host hardware passthrough.
 """
 
 _FORCE_TOOL_MSG = (
