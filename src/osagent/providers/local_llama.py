@@ -96,8 +96,28 @@ def _mem_available_mb() -> int | None:
     return None
 
 
+# Agent system prompt + tools is ~2–3k tokens; never run below this.
+_MIN_CTX = 4096
+
+
+def _strip_ctx_args(extra: list[str]) -> list[str]:
+    out: list[str] = []
+    skip_next = False
+    for a in extra:
+        if skip_next:
+            skip_next = False
+            continue
+        if a == "-c":
+            skip_next = True
+            continue
+        if a.startswith("-c="):
+            continue
+        out.append(a)
+    return out
+
+
 def _server_argv(server: Path, model: Path, local) -> list[str]:
-    """Build llama-server argv; shrink context on low-RAM live sticks."""
+    """Build llama-server argv; keep context ≥4096 (prompt alone exceeds 2048)."""
     cmd = [
         str(server),
         "-m",
@@ -108,35 +128,37 @@ def _server_argv(server: Path, model: Path, local) -> list[str]:
         str(local.port),
     ]
     extra = (local.extra_args or "").strip().split()
-    # If config asks for huge context but RAM is tight, clamp -c
     mem = _mem_available_mb()
-    has_c = any(a == "-c" or a.startswith("-c=") for a in extra)
-    if mem is not None and mem < 5500:
-        # 4B Q4 + 8k ctx OOMs easily on 4GB live USB — prefer 2048
-        clamped: list[str] = []
-        skip_next = False
-        for a in extra:
-            if skip_next:
-                skip_next = False
-                continue
-            if a == "-c":
-                skip_next = True
-                continue
-            if a.startswith("-c="):
-                continue
-            clamped.append(a)
-        ctx = "2048" if mem < 3500 else "4096"
-        clamped.extend(["-c", ctx])
-        extra = clamped
+    # Parse requested -c if present
+    want = _MIN_CTX
+    i = 0
+    while i < len(extra):
+        if extra[i] == "-c" and i + 1 < len(extra):
+            try:
+                want = int(extra[i + 1])
+            except ValueError:
+                pass
+            break
+        if extra[i].startswith("-c="):
+            try:
+                want = int(extra[i].split("=", 1)[1])
+            except ValueError:
+                pass
+            break
+        i += 1
+
+    # Low RAM: allow 4096 only (not 2048 — tool catalog will not fit)
+    if mem is not None and mem < 5500 and want > _MIN_CTX:
+        want = _MIN_CTX
         print(
-            f"  Low RAM (~{mem} MiB available) — using context {ctx} "
-            "(override later in config extra_args if you have more memory).",
+            f"  Low RAM (~{mem} MiB available) — using context {want} "
+            "(agent prompt needs ≥4096; 2048 is too small).",
             flush=True,
         )
-    elif not has_c:
-        extra.extend(["-c", "4096"])
-    if extra:
-        cmd.extend(extra)
+    want = max(want, _MIN_CTX)
+    extra = _strip_ctx_args(extra)
+    extra.extend(["-c", str(want)])
+    cmd.extend(extra)
     return cmd
 
 
@@ -150,7 +172,8 @@ class LocalLlamaProvider(LLMProvider):
         local = cfg.llm.local
         self._base = f"http://{local.host}:{local.port}/v1"
         model_name = Path(local.model_path).name or "local"
-        max_tokens = min(int(cfg.llm.max_tokens), 1024)
+        # Prompt is large; leave generation headroom inside 4096 ctx
+        max_tokens = min(int(cfg.llm.max_tokens), 512)
         self._inner = OpenAICompatProvider(
             base_url=self._base,
             model=model_name,
@@ -160,7 +183,7 @@ class LocalLlamaProvider(LLMProvider):
             label="local-llama",
             send_native_tools=bool(local.native_tools),
             sanitize_tool_names=True,
-            max_tool_desc_chars=120,
+            max_tool_desc_chars=48,
         )
 
     def describe(self) -> str:
@@ -391,6 +414,32 @@ class LocalLlamaProvider(LLMProvider):
             except RuntimeError as exc:
                 last_exc = exc
                 text = str(exc).lower()
+                # Old server still on -c 2048 from a previous session
+                if (
+                    "context size" in text
+                    or "n_ctx" in text
+                    or ("token" in text and "exceed" in text)
+                    or "while limit is" in text
+                ):
+                    print(
+                        "  Context window too small — restarting llama-server with -c 4096…",
+                        flush=True,
+                    )
+                    self.shutdown()
+                    # Free the port if an external/old process holds it
+                    try:
+                        run = __import__("subprocess").run
+                        run(
+                            ["pkill", "-f", "llama-server"],
+                            capture_output=True,
+                            timeout=10,
+                            check=False,
+                        )
+                    except Exception:
+                        pass
+                    time.sleep(1.0)
+                    self.ensure_server()
+                    continue
                 if (
                     "503" not in text
                     and "unavailable" not in text
