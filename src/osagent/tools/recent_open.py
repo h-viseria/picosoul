@@ -143,37 +143,79 @@ def _wsl_windows_home() -> Path | None:
     return ranked[0][1] if ranked else None
 
 
+def _xdg_user_dirs() -> dict[str, Path]:
+    """Parse ~/.config/user-dirs.dirs (Linux). Keys: DESKTOP, DOCUMENTS, …"""
+    out: dict[str, Path] = {}
+    cfg = Path.home() / ".config" / "user-dirs.dirs"
+    if not cfg.is_file():
+        return out
+    try:
+        text = cfg.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    home = str(Path.home())
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln.startswith("XDG_") or "=" not in ln:
+            continue
+        key, val = ln.split("=", 1)
+        key = key.removeprefix("XDG_").removesuffix("_DIR")
+        val = val.strip().strip('"').replace("$HOME", home)
+        if val:
+            out[key] = Path(val)
+    return out
+
+
 def _search_roots() -> list[Path]:
     home = Path.home()
-    roots: list[Path] = [
-        Path(_expand(r"%USERPROFILE%\Desktop")),
-        home / "Desktop",
-        home / "Documents",
-        Path(_expand(r"%USERPROFILE%\OneDrive\Documents")),
-        home / "Downloads",
-        home / "Pictures",
-        Path(_expand(r"%USERPROFILE%\OneDrive\Pictures")),
-        home / "Videos",
-        home / "Music",
-        Path(_expand(r"%USERPROFILE%\OneDrive")),
-        # Public Desktop last — often only shortcuts; keep behind user folders
-        Path(_expand(r"%PUBLIC%\Desktop")),
-    ]
-    # WSL: also search the Windows profile (PPTs live on /mnt/c/Users/..., not ~/Downloads)
-    win_home = _wsl_windows_home()
-    if win_home is not None:
+    roots: list[Path] = []
+
+    if os.name == "nt":
         roots = [
-            win_home / "Desktop",
-            win_home / "Documents",
-            win_home / "Downloads",
-            win_home / "Pictures",
-            win_home / "Videos",
-            win_home / "Music",
-            win_home / "OneDrive",
-            win_home / "OneDrive" / "Documents",
-            win_home / "OneDrive" / "Pictures",
-            *roots,
+            Path(_expand(r"%USERPROFILE%\Desktop")),
+            home / "Desktop",
+            home / "Documents",
+            Path(_expand(r"%USERPROFILE%\OneDrive\Documents")),
+            home / "Downloads",
+            home / "Pictures",
+            Path(_expand(r"%USERPROFILE%\OneDrive\Pictures")),
+            home / "Videos",
+            home / "Music",
+            Path(_expand(r"%USERPROFILE%\OneDrive")),
+            Path(_expand(r"%PUBLIC%\Desktop")),
         ]
+    else:
+        # Native Linux / PicoSoul: XDG dirs + common English names (no Windows paths)
+        xdg = _xdg_user_dirs()
+        for key in ("DESKTOP", "DOCUMENTS", "DOWNLOAD", "PICTURES", "VIDEOS", "MUSIC"):
+            p = xdg.get(key)
+            if p is not None:
+                roots.append(p)
+        for name in ("Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"):
+            roots.append(home / name)
+        # Only under real WSL should we crawl /mnt/c/Users/…
+        try:
+            from osagent.tools.linux_exec import is_wsl
+
+            on_wsl = is_wsl()
+        except Exception:
+            on_wsl = False
+        if on_wsl:
+            win_home = _wsl_windows_home()
+            if win_home is not None:
+                roots = [
+                    win_home / "Desktop",
+                    win_home / "Documents",
+                    win_home / "Downloads",
+                    win_home / "Pictures",
+                    win_home / "Videos",
+                    win_home / "Music",
+                    win_home / "OneDrive",
+                    win_home / "OneDrive" / "Documents",
+                    win_home / "OneDrive" / "Pictures",
+                    *roots,
+                ]
+
     out: list[Path] = []
     seen: set[str] = set()
     for r in roots:
@@ -306,7 +348,7 @@ def find_recent_files(
 
 
 def open_file_in_app(path: Path, app: str | None = None) -> ToolResult:
-    """Open path with preferred app (Windows) or OS default handler."""
+    """Open path with preferred app (Windows/LibreOffice) or OS default handler."""
     if not path.is_file():
         return ToolResult(ok=False, message=f"File not found: {path}")
 
@@ -322,6 +364,18 @@ def open_file_in_app(path: Path, app: str | None = None) -> ToolResult:
                 data={"path": str(path), "app": app, "method": "app+file"},
             )
         # fall through to default handler
+
+    if app and os.name != "nt" and not platform_is_mac():
+        from osagent.tools.linux_launch import launch_linux_app
+
+        result = launch_linux_app(app, [str(path)], new_document=False)
+        if result.ok:
+            return ToolResult(
+                ok=True,
+                message=f"Opened {path.name} in {app}",
+                data={"path": str(path), "app": app, "method": "linux-app+file"},
+            )
+        # fall through to xdg-open
 
     try:
         if os.name == "nt":
@@ -437,6 +491,21 @@ def open_most_recent(
             ok=False,
             message="Need a file type (e.g. ppt, xlsx, docx) or extension=",
         )
+
+    # Honour user default-app prefs (LibreOffice vs ArtCraft, VLC, PhotoCraft, …)
+    if os.name != "nt":
+        try:
+            from osagent.defaults_apps import category_for_alias, preferred_launch_target
+
+            probe = kind_l or ext_l or (preferred_app or "")
+            if category_for_alias(probe) or category_for_alias(preferred_app or ""):
+                remapped = preferred_launch_target(probe)
+                if remapped is None and preferred_app:
+                    remapped = preferred_launch_target(str(preferred_app))
+                # None ⇒ system/xdg-open; otherwise concrete app key
+                preferred_app = remapped
+        except Exception:
+            pass
 
     # ppt alone should also search pptx
     if extensions == ("ppt",):
