@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 
 from osagent.config import AppConfig
-from osagent.paths import external_dir
+from osagent.paths import external_dir, writable_state_dir
 from osagent.providers.base import ChatMessage, ChatResult, LLMProvider, ToolSpec
 from osagent.providers.openai_compat import OpenAICompatProvider
 
@@ -77,8 +77,67 @@ def _load_timeout_sec(model: Path) -> float:
         mb = model.stat().st_size / (1024 * 1024)
     except OSError:
         mb = 0
-    # ~2s/MB floor 180s, cap 15 min (Qwen ~4–8GB on slow USB)
     return float(min(900, max(180, int(mb * 2) + 60)))
+
+
+def _mem_available_mb() -> int | None:
+    try:
+        text = Path("/proc/meminfo").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("MemAvailable:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    return int(parts[1]) // 1024
+                except ValueError:
+                    return None
+    return None
+
+
+def _server_argv(server: Path, model: Path, local) -> list[str]:
+    """Build llama-server argv; shrink context on low-RAM live sticks."""
+    cmd = [
+        str(server),
+        "-m",
+        str(model),
+        "--host",
+        local.host,
+        "--port",
+        str(local.port),
+    ]
+    extra = (local.extra_args or "").strip().split()
+    # If config asks for huge context but RAM is tight, clamp -c
+    mem = _mem_available_mb()
+    has_c = any(a == "-c" or a.startswith("-c=") for a in extra)
+    if mem is not None and mem < 5500:
+        # 4B Q4 + 8k ctx OOMs easily on 4GB live USB — prefer 2048
+        clamped: list[str] = []
+        skip_next = False
+        for a in extra:
+            if skip_next:
+                skip_next = False
+                continue
+            if a == "-c":
+                skip_next = True
+                continue
+            if a.startswith("-c="):
+                continue
+            clamped.append(a)
+        ctx = "2048" if mem < 3500 else "4096"
+        clamped.extend(["-c", ctx])
+        extra = clamped
+        print(
+            f"  Low RAM (~{mem} MiB available) — using context {ctx} "
+            "(override later in config extra_args if you have more memory).",
+            flush=True,
+        )
+    elif not has_c:
+        extra.extend(["-c", "4096"])
+    if extra:
+        cmd.extend(extra)
+    return cmd
 
 
 class LocalLlamaProvider(LLMProvider):
@@ -87,11 +146,10 @@ class LocalLlamaProvider(LLMProvider):
     def __init__(self, cfg: AppConfig) -> None:
         self.cfg = cfg
         self._proc: subprocess.Popen[str] | None = None
+        self._log_fp = None
         local = cfg.llm.local
         self._base = f"http://{local.host}:{local.port}/v1"
-        # llama-server ignores model name; use file stem for clarity
         model_name = Path(local.model_path).name or "local"
-        # Keep generation headroom inside the loaded context window
         max_tokens = min(int(cfg.llm.max_tokens), 1024)
         self._inner = OpenAICompatProvider(
             base_url=self._base,
@@ -117,12 +175,24 @@ class LocalLlamaProvider(LLMProvider):
         port = self.cfg.llm.local.port
         return f"http://{host}:{port}{path}"
 
+    def _log_path(self) -> Path:
+        try:
+            from osagent.llama_download import llama_server_log_path
+
+            return llama_server_log_path()
+        except Exception:
+            return writable_state_dir() / "llama-server.log"
+
+    def _tail_log(self, n: int = 40) -> str:
+        path = self._log_path()
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            return "\n".join(lines[-n:])
+        except OSError:
+            return ""
+
     def _health_state(self) -> str:
-        """
-        Return: ready | loading | down
-        Prefer /health (llama.cpp returns 503 while loading the GGUF).
-        Do not treat /v1/models alone as ready — it can answer before the model loads.
-        """
+        """Return: ready | loading | down"""
         try:
             with httpx.Client(timeout=3.0) as client:
                 try:
@@ -131,7 +201,6 @@ class LocalLlamaProvider(LLMProvider):
                     return "down"
 
                 if r.status_code == 200:
-                    # Some builds return {"status":"ok"} / {"status":"loading model"}
                     try:
                         data = r.json()
                         status = str(
@@ -145,12 +214,8 @@ class LocalLlamaProvider(LLMProvider):
                     return "ready"
 
                 if r.status_code == 503:
-                    body = (r.text or "").lower()
-                    if "load" in body or "unavailable" in body:
-                        return "loading"
                     return "loading"
 
-                # Older builds: no /health — fall back carefully
                 if r.status_code in {404, 405}:
                     try:
                         m = client.get(self._endpoint("/v1/models"))
@@ -159,7 +224,6 @@ class LocalLlamaProvider(LLMProvider):
                             models = data.get("data") if isinstance(data, dict) else None
                             if isinstance(models, list) and models:
                                 return "ready"
-                            # Empty list often means still starting
                             return "loading"
                     except (httpx.HTTPError, OSError, json.JSONDecodeError, ValueError):
                         return "down"
@@ -171,7 +235,6 @@ class LocalLlamaProvider(LLMProvider):
         return self._health_state() == "ready"
 
     def _wait_until_ready(self, *, deadline: float, label: str = "model") -> None:
-        last = ""
         printed = False
         while time.time() < deadline:
             state = self._health_state()
@@ -187,30 +250,81 @@ class LocalLlamaProvider(LLMProvider):
                 )
                 printed = True
             if self._proc is not None and self._proc.poll() is not None:
-                err = ""
-                try:
-                    err = (self._proc.stderr.read() or "")[:800]
-                except Exception:
-                    pass
+                tail = self._tail_log()
                 msg = (
                     f"llama-server exited early (code {self._proc.returncode})."
                 )
-                if err:
-                    msg += f"\n{err.strip()}"
+                if tail:
+                    msg += f"\n--- llama-server.log (tail) ---\n{tail}"
+                # Common: old binary vs Qwen3.5
+                low = tail.lower()
+                if (
+                    "unknown model architecture" in low
+                    or "failed to load" in low
+                    or "qwen35" in low
+                    or "wrong array length" in low
+                ):
+                    msg += (
+                        "\nThis usually means llama-server is too old for Qwen3.5 "
+                        "(need build ≥ b9180). Delete "
+                        "/var/lib/picosoul/llama.cpp and retry to re-download."
+                    )
                 raise RuntimeError(msg)
-            if state != last:
-                last = state
             time.sleep(1.0)
         raise RuntimeError(
             "Timed out waiting for llama-server to finish loading the model.\n"
-            "Tip: wait longer on USB/slow CPUs, or use a smaller GGUF / more RAM."
+            "Tip: wait longer on USB/slow CPUs, or use a smaller GGUF / more RAM.\n"
+            f"Log: {self._log_path()}"
         )
+
+    def _resolve_server(self) -> Path:
+        server = find_llama_server()
+        if sys.platform.startswith("linux"):
+            try:
+                from osagent.llama_download import (
+                    MIN_BUILD_FOR_QWEN35,
+                    ensure_linux_llama_server,
+                    probe_llama_build,
+                )
+
+                need_upgrade = server is None
+                if server is not None:
+                    build = probe_llama_build(server)
+                    if build is not None and build < MIN_BUILD_FOR_QWEN35:
+                        need_upgrade = True
+                    elif build is None and "picosoul" in str(server):
+                        need_upgrade = True
+                if need_upgrade:
+                    upgraded = ensure_linux_llama_server(auto_yes=False)
+                    if upgraded is not None:
+                        server = upgraded
+            except Exception as exc:  # noqa: BLE001
+                print(f"llama-server download helper failed: {exc}", file=sys.stderr)
+
+        if server is None:
+            hint = ""
+            if sys.platform.startswith("linux"):
+                host_ip = _wsl_windows_host_ip()
+                hint = (
+                    "\nLinux llama-server is not bundled in the thin payload.\n"
+                    "Options:\n"
+                    "  1) Answer Yes when prompted to download a new ubuntu-x64 build "
+                    "(≥ b9180 for Qwen3.5)\n"
+                    "  2) Place llama-server in /var/lib/picosoul/llama.cpp or on PATH\n"
+                    "  3) WSL: run Windows osagent.exe and set [llm.local] host to "
+                    f"\"{host_ip or 'WINDOWS_HOST_IP'}\"\n"
+                    "  4) Set llm.provider = \"api\" for a cloud model\n"
+                )
+            raise RuntimeError(
+                "llama-server not found for this OS. "
+                "Install a native binary or download when prompted." + hint
+            )
+        return server
 
     def ensure_server(self) -> None:
         if self._healthy():
             return
 
-        # Server already up but still loading (previous start / external process)
         if self._health_state() == "loading":
             model = Path(self.cfg.llm.local.model_path)
             self._wait_until_ready(
@@ -227,54 +341,26 @@ class LocalLlamaProvider(LLMProvider):
                 "or set llm.provider = \"api\" in config/config.toml."
             )
 
-        server = find_llama_server()
-        if server is None and sys.platform.startswith("linux"):
-            # PicoSoul live / WSL: offer official ubuntu-x64 llama-server download
-            try:
-                from osagent.llama_download import ensure_linux_llama_server
-
-                server = ensure_linux_llama_server(auto_yes=False)
-            except Exception as exc:  # noqa: BLE001
-                print(f"llama-server download helper failed: {exc}", file=sys.stderr)
-                server = None
-        if server is None:
-            hint = ""
-            if sys.platform.startswith("linux"):
-                host_ip = _wsl_windows_host_ip()
-                hint = (
-                    "\nLinux llama-server is not bundled in the thin payload.\n"
-                    "Options:\n"
-                    "  1) Answer Yes when prompted to download the official ubuntu-x64 build\n"
-                    "  2) Place llama-server in /var/lib/picosoul/llama.cpp or on PATH\n"
-                    "  3) WSL: run Windows osagent.exe and set [llm.local] host to "
-                    f"\"{host_ip or 'WINDOWS_HOST_IP'}\"\n"
-                    "  4) Set llm.provider = \"api\" for a cloud model\n"
-                )
-            raise RuntimeError(
-                "llama-server not found for this OS. "
-                "Install a native binary or download when prompted." + hint
-            )
-
+        server = self._resolve_server()
         local = self.cfg.llm.local
-        cmd = [
-            str(server),
-            "-m",
-            str(model),
-            "--host",
-            local.host,
-            "--port",
-            str(local.port),
-        ]
-        extra = local.extra_args.strip().split()
-        if extra:
-            cmd.extend(extra)
+        cmd = _server_argv(server, model, local)
+
+        log_path = self._log_path()
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        if self._log_fp is not None:
+            try:
+                self._log_fp.close()
+            except OSError:
+                pass
+        self._log_fp = open(log_path, "w", encoding="utf-8", errors="replace")
 
         print(f"  Starting llama-server ({model.name})…", flush=True)
-        # Capture stderr so failures are diagnosable (exe on Linux, bad model, …)
+        print(f"  (log: {log_path})", flush=True)
+        # Log file avoids stderr PIPE deadlock while model loads
         self._proc = subprocess.Popen(
             cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=self._log_fp,
+            stderr=subprocess.STDOUT,
             text=True,
         )
         try:
@@ -283,10 +369,7 @@ class LocalLlamaProvider(LLMProvider):
                 label=model.name,
             )
         except RuntimeError:
-            if (
-                sys.platform.startswith("linux")
-                and server.suffix.lower() == ".exe"
-            ):
+            if sys.platform.startswith("linux") and server.suffix.lower() == ".exe":
                 raise RuntimeError(
                     "Cannot run Windows .exe under Linux/WSL — "
                     "point [llm.local] host at the Windows IP or install a Linux build."
@@ -301,7 +384,6 @@ class LocalLlamaProvider(LLMProvider):
     ) -> ChatResult:
         self.ensure_server()
         use_tools = tools if self.cfg.llm.local.native_tools else None
-        # Retry brief 503s if the model finished health-check but still warms up
         last_exc: Exception | None = None
         for attempt in range(1, 9):
             try:
@@ -309,13 +391,14 @@ class LocalLlamaProvider(LLMProvider):
             except RuntimeError as exc:
                 last_exc = exc
                 text = str(exc).lower()
-                if "503" not in text and "unavailable" not in text and "loading" not in text:
+                if (
+                    "503" not in text
+                    and "unavailable" not in text
+                    and "loading" not in text
+                ):
                     raise
                 if attempt == 1:
-                    print(
-                        "  Model still loading — waiting before retry…",
-                        flush=True,
-                    )
+                    print("  Model still loading — waiting before retry…", flush=True)
                 time.sleep(min(2.0 * attempt, 8.0))
                 if not self._healthy():
                     model = Path(self.cfg.llm.local.model_path)
@@ -334,6 +417,12 @@ class LocalLlamaProvider(LLMProvider):
             except subprocess.TimeoutExpired:
                 self._proc.kill()
         self._proc = None
+        if self._log_fp is not None:
+            try:
+                self._log_fp.close()
+            except OSError:
+                pass
+            self._log_fp = None
 
 
 def llama_server_available() -> bool:
