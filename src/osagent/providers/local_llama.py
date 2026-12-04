@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,16 @@ def _wsl_windows_host_ip() -> str | None:
     return None
 
 
+def _load_timeout_sec(model: Path) -> float:
+    """Large GGUFs on USB can take several minutes to mmap/load."""
+    try:
+        mb = model.stat().st_size / (1024 * 1024)
+    except OSError:
+        mb = 0
+    # ~2s/MB floor 180s, cap 15 min (Qwen ~4–8GB on slow USB)
+    return float(min(900, max(180, int(mb * 2) + 60)))
+
+
 class LocalLlamaProvider(LLMProvider):
     """Starts llama-server if needed, then talks OpenAI-compat HTTP."""
 
@@ -101,8 +112,111 @@ class LocalLlamaProvider(LLMProvider):
             f"endpoint={self._base} mode={mode}"
         )
 
+    def _endpoint(self, path: str) -> str:
+        host = self.cfg.llm.local.host
+        port = self.cfg.llm.local.port
+        return f"http://{host}:{port}{path}"
+
+    def _health_state(self) -> str:
+        """
+        Return: ready | loading | down
+        Prefer /health (llama.cpp returns 503 while loading the GGUF).
+        Do not treat /v1/models alone as ready — it can answer before the model loads.
+        """
+        try:
+            with httpx.Client(timeout=3.0) as client:
+                try:
+                    r = client.get(self._endpoint("/health"))
+                except (httpx.HTTPError, OSError):
+                    return "down"
+
+                if r.status_code == 200:
+                    # Some builds return {"status":"ok"} / {"status":"loading model"}
+                    try:
+                        data = r.json()
+                        status = str(
+                            (data.get("status") if isinstance(data, dict) else "")
+                            or ""
+                        ).lower()
+                        if "load" in status:
+                            return "loading"
+                    except (json.JSONDecodeError, ValueError, TypeError):
+                        pass
+                    return "ready"
+
+                if r.status_code == 503:
+                    body = (r.text or "").lower()
+                    if "load" in body or "unavailable" in body:
+                        return "loading"
+                    return "loading"
+
+                # Older builds: no /health — fall back carefully
+                if r.status_code in {404, 405}:
+                    try:
+                        m = client.get(self._endpoint("/v1/models"))
+                        if m.status_code == 200:
+                            data = m.json()
+                            models = data.get("data") if isinstance(data, dict) else None
+                            if isinstance(models, list) and models:
+                                return "ready"
+                            # Empty list often means still starting
+                            return "loading"
+                    except (httpx.HTTPError, OSError, json.JSONDecodeError, ValueError):
+                        return "down"
+                return "down"
+        except (httpx.HTTPError, OSError):
+            return "down"
+
+    def _healthy(self) -> bool:
+        return self._health_state() == "ready"
+
+    def _wait_until_ready(self, *, deadline: float, label: str = "model") -> None:
+        last = ""
+        printed = False
+        while time.time() < deadline:
+            state = self._health_state()
+            if state == "ready":
+                if printed:
+                    print("  llama-server ready.", flush=True)
+                return
+            if state == "loading" and not printed:
+                print(
+                    f"  Waiting for llama-server to finish loading {label} "
+                    "(large GGUFs can take a few minutes)…",
+                    flush=True,
+                )
+                printed = True
+            if self._proc is not None and self._proc.poll() is not None:
+                err = ""
+                try:
+                    err = (self._proc.stderr.read() or "")[:800]
+                except Exception:
+                    pass
+                msg = (
+                    f"llama-server exited early (code {self._proc.returncode})."
+                )
+                if err:
+                    msg += f"\n{err.strip()}"
+                raise RuntimeError(msg)
+            if state != last:
+                last = state
+            time.sleep(1.0)
+        raise RuntimeError(
+            "Timed out waiting for llama-server to finish loading the model.\n"
+            "Tip: wait longer on USB/slow CPUs, or use a smaller GGUF / more RAM."
+        )
+
     def ensure_server(self) -> None:
         if self._healthy():
+            return
+
+        # Server already up but still loading (previous start / external process)
+        if self._health_state() == "loading":
+            model = Path(self.cfg.llm.local.model_path)
+            self._wait_until_ready(
+                deadline=time.time() + _load_timeout_sec(model),
+                label=model.name or "GGUF",
+            )
             return
 
         model = Path(self.cfg.llm.local.model_path)
@@ -155,6 +269,7 @@ class LocalLlamaProvider(LLMProvider):
         if extra:
             cmd.extend(extra)
 
+        print(f"  Starting llama-server ({model.name})…", flush=True)
         # Capture stderr so failures are diagnosable (exe on Linux, bad model, …)
         self._proc = subprocess.Popen(
             cmd,
@@ -162,42 +277,21 @@ class LocalLlamaProvider(LLMProvider):
             stderr=subprocess.PIPE,
             text=True,
         )
-        deadline = time.time() + 120
-        while time.time() < deadline:
-            if self._healthy():
-                return
-            if self._proc.poll() is not None:
-                err = ""
-                try:
-                    err = (self._proc.stderr.read() or "")[:800]
-                except Exception:
-                    pass
-                msg = (
-                    f"llama-server exited early (code {self._proc.returncode}). "
-                    f"binary={server}"
-                )
-                if err:
-                    msg += f"\n{err.strip()}"
-                if sys.platform.startswith("linux") and server.suffix.lower() == ".exe":
-                    msg += (
-                        "\nCannot run Windows .exe under Linux/WSL — "
-                        "point [llm.local] host at the Windows IP or install a Linux build."
-                    )
-                raise RuntimeError(msg)
-            time.sleep(0.4)
-        raise RuntimeError("Timed out waiting for llama-server to become ready.")
-
-    def _healthy(self) -> bool:
         try:
-            with httpx.Client(timeout=2.0) as client:
-                # llama-server serves /health; some builds use /v1/models
-                for path in ("/health", "/v1/models"):
-                    r = client.get(f"http://{self.cfg.llm.local.host}:{self.cfg.llm.local.port}{path}")
-                    if r.status_code < 500:
-                        return True
-        except (httpx.HTTPError, OSError):
-            return False
-        return False
+            self._wait_until_ready(
+                deadline=time.time() + _load_timeout_sec(model),
+                label=model.name,
+            )
+        except RuntimeError:
+            if (
+                sys.platform.startswith("linux")
+                and server.suffix.lower() == ".exe"
+            ):
+                raise RuntimeError(
+                    "Cannot run Windows .exe under Linux/WSL — "
+                    "point [llm.local] host at the Windows IP or install a Linux build."
+                ) from None
+            raise
 
     def chat(
         self,
@@ -206,9 +300,31 @@ class LocalLlamaProvider(LLMProvider):
         tools: list[ToolSpec] | None = None,
     ) -> ChatResult:
         self.ensure_server()
-        # When native tools are off, still pass None so payload stays small
         use_tools = tools if self.cfg.llm.local.native_tools else None
-        return self._inner.chat(messages, tools=use_tools)
+        # Retry brief 503s if the model finished health-check but still warms up
+        last_exc: Exception | None = None
+        for attempt in range(1, 9):
+            try:
+                return self._inner.chat(messages, tools=use_tools)
+            except RuntimeError as exc:
+                last_exc = exc
+                text = str(exc).lower()
+                if "503" not in text and "unavailable" not in text and "loading" not in text:
+                    raise
+                if attempt == 1:
+                    print(
+                        "  Model still loading — waiting before retry…",
+                        flush=True,
+                    )
+                time.sleep(min(2.0 * attempt, 8.0))
+                if not self._healthy():
+                    model = Path(self.cfg.llm.local.model_path)
+                    self._wait_until_ready(
+                        deadline=time.time() + _load_timeout_sec(model),
+                        label=model.name or "GGUF",
+                    )
+        assert last_exc is not None
+        raise last_exc
 
     def shutdown(self) -> None:
         if self._proc and self._proc.poll() is None:
