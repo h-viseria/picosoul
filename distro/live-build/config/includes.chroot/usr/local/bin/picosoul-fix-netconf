@@ -1,34 +1,92 @@
 #!/bin/sh
-# Fix persistence-corrupted host.conf / missing hostname.
+# Repair configs that Chromium/Brave / glibc spam on every URL open.
+# Persistence often freezes a bad first-boot copy; writes need root.
 #
-# glibc error looks like:
-#   /etc/host.conf: line N: bad command `picosoul'
-# (hostname was written into host.conf; it belongs only in /etc/hosts)
+#   /etc/host.conf: bad command `picosoul'
+#   Fontconfig: fonts.conf line 1: Start tag expected
 
-# Always restore a minimal valid host.conf (only order/multi are safe on Bookworm)
-for conf in /etc/host.conf /var/etc/host.conf; do
-  dir=$(dirname "$conf")
-  if [ -d "$dir" ] || [ "$conf" = /etc/host.conf ]; then
-    mkdir -p "$dir" 2>/dev/null || true
-    printf '%s\n' \
-      '# PicoSoul — valid glibc host.conf only' \
-      'order hosts,bind' \
-      'multi on' >"$conf" 2>/dev/null || true
+_write() {
+  # $1=path  rest=lines via stdin
+  path=$1
+  data=$(cat)
+  if [ -w "$path" ] || [ -w "$(dirname "$path")" ]; then
+    printf '%s\n' "$data" >"$path" 2>/dev/null && return 0
   fi
-done
+  if command -v sudo >/dev/null 2>&1; then
+    printf '%s\n' "$data" | sudo -n tee "$path" >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+# glibc host.conf: NO comments (many libc builds do not treat # as comment)
+# Valid directives only: order, multi, trim
+_write /etc/host.conf <<'EOF'
+order hosts,bind
+multi on
+EOF
+
+# Odd overlay path some logs mention
+if [ -d /var/etc ] || [ -e /var/etc/host.conf ]; then
+  mkdir -p /var/etc 2>/dev/null || sudo -n mkdir -p /var/etc 2>/dev/null || true
+  _write /var/etc/host.conf <<'EOF'
+order hosts,bind
+multi on
+EOF
+fi
 
 hn=$(hostname 2>/dev/null || echo picosoul)
 [ -n "$hn" ] || hn=picosoul
 if [ -f /etc/hosts ]; then
   if ! grep -qE "[[:space:]]${hn}([[:space:]]|$)" /etc/hosts 2>/dev/null; then
-    printf '%s\n' "127.0.0.1 localhost ${hn}" >>/etc/hosts 2>/dev/null || true
+    if [ -w /etc/hosts ]; then
+      printf '%s\n' "127.0.0.1 localhost ${hn}" >>/etc/hosts
+    else
+      printf '%s\n' "127.0.0.1 localhost ${hn}" | sudo -n tee -a /etc/hosts >/dev/null 2>&1 || true
+    fi
   fi
 else
-  printf '%s\n' "127.0.0.1 localhost ${hn}" >/etc/hosts 2>/dev/null || true
+  _write /etc/hosts <<EOF
+127.0.0.1 localhost ${hn}
+::1 localhost ip6-localhost ip6-loopback
+EOF
+fi
+
+# fonts.conf MUST be XML. Replace anything that is not well-formed.
+need_fonts=0
+if [ ! -f /etc/fonts/fonts.conf ]; then
+  need_fonts=1
+elif ! grep -q '<fontconfig' /etc/fonts/fonts.conf 2>/dev/null; then
+  need_fonts=1
+elif grep -qE '^(picosoul|order |multi )' /etc/fonts/fonts.conf 2>/dev/null; then
+  # hostname / host.conf content wrongly copied into fonts.conf
+  need_fonts=1
+fi
+if [ "$need_fonts" -eq 1 ]; then
+  if [ -f /etc/fonts/fonts.conf.dpkg-dist ]; then
+    if [ -w /etc/fonts/fonts.conf ] || [ -w /etc/fonts ]; then
+      cp -f /etc/fonts/fonts.conf.dpkg-dist /etc/fonts/fonts.conf 2>/dev/null || true
+    else
+      sudo -n cp -f /etc/fonts/fonts.conf.dpkg-dist /etc/fonts/fonts.conf 2>/dev/null || true
+    fi
+  fi
+  if [ ! -f /etc/fonts/fonts.conf ] || ! grep -q '<fontconfig' /etc/fonts/fonts.conf 2>/dev/null; then
+    mkdir -p /etc/fonts 2>/dev/null || sudo -n mkdir -p /etc/fonts 2>/dev/null || true
+    _write /etc/fonts/fonts.conf <<'EOF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <include ignore_missing="yes">conf.d</include>
+</fontconfig>
+EOF
+  fi
 fi
 
 if [ -x /usr/local/bin/picosoul-agent ] && [ ! -e /usr/local/bin/picosoul ]; then
   ln -sf picosoul-agent /usr/local/bin/picosoul 2>/dev/null || true
 fi
+
+# Ensure browser TMP works (Brave puffin mmap errors)
+mkdir -p /tmp /var/tmp 2>/dev/null || true
+chmod 1777 /tmp /var/tmp 2>/dev/null || sudo -n chmod 1777 /tmp /var/tmp 2>/dev/null || true
 
 exit 0
