@@ -61,6 +61,8 @@ fi
 exec python3 -m osagent "$@"
 EOF
 chmod +x /usr/local/bin/picosoul-agent
+# Convenience alias — some menus / docs say `picosoul`
+ln -sf picosoul-agent /usr/local/bin/picosoul 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-bootstrap 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-ensure-network 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-wifi-unblock 2>/dev/null || true
