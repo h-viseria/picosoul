@@ -416,10 +416,10 @@ def build_tools() -> list[Tool]:
             handler=_get_contrast,
             platforms=("linux",),
         ),
-        # --- Volume (PulseAudio / PipeWire pactl) ---
+        # --- Volume (PipeWire wpctl → pactl → amixer) ---
         Tool(
             id="linux.volume.get",
-            description="Get default sink volume percent via pactl.",
+            description="Get default sink volume percent (wpctl/pactl/amixer).",
             parameters={"type": "object", "properties": {}},
             confirm=ConfirmLevel.NONE,
             handler=_volume_get,
@@ -427,7 +427,7 @@ def build_tools() -> list[Tool]:
         ),
         Tool(
             id="linux.volume.set_percent",
-            description="Set default sink volume to an absolute percent 0-100.",
+            description="Set default sink volume 0-100 (wpctl/pactl/amixer).",
             parameters={
                 "type": "object",
                 "properties": {"percent": {"type": "integer"}},
@@ -1029,7 +1029,7 @@ def _bluetooth_list(_args: dict) -> ToolResult:
             ok=False,
             message=(
                 "bluetoothctl not found. Install bluez (e.g. sudo apt install bluez). "
-                "On WSL, Bluetooth hardware usually is not passed through — "
+                "Bluetooth may be unavailable on this session — "
                 "use Windows: ./scripts/run.ps1 --once \"list bluetooth devices\"."
             ),
             data={"supported": False},
@@ -1067,11 +1067,18 @@ def _bluetooth_list(_args: dict) -> ToolResult:
         err = (show_err or show_out or "").strip()
         # Common on WSL / VMs with no BT radio
         if "No default controller" in err or "No such device" in err or code_show != 0:
-            hint = (
-                "No Bluetooth controller visible to Linux. "
-                "WSL typically cannot access the Windows Bluetooth radio — "
-                "run the same ask on Windows (osagent.exe / run.ps1)."
-            )
+            from osagent.tools.linux_exec import is_wsl
+
+            if is_wsl():
+                hint = (
+                    "No Bluetooth controller visible. WSL usually cannot access "
+                    "the Windows BT radio — use Windows osagent for host Bluetooth."
+                )
+            else:
+                hint = (
+                    "No Bluetooth controller visible. Check rfkill / firmware "
+                    "(sudo rfkill unblock bluetooth) or that bluez is running."
+                )
             return ToolResult(
                 ok=False,
                 message=hint if not err else f"{hint}\n({err[:200]})",
@@ -1159,11 +1166,24 @@ def _bluetooth_list(_args: dict) -> ToolResult:
     )
 
 
-def _wsl_hw_hint(topic: str) -> str:
+def _hw_hint(topic: str) -> str:
+    """Platform-aware hint — never suggest Windows tools on bare-metal Linux."""
+    from osagent.tools.linux_exec import is_wsl
+
+    if is_wsl():
+        return (
+            f"{topic} is often unavailable inside WSL (no host hardware passthrough). "
+            "Use Windows osagent / run.ps1 for the PC's real devices."
+        )
     return (
-        f"{topic} is often unavailable inside WSL (no host hardware passthrough). "
-        "Use Windows osagent / run.ps1 for the PC's real devices."
+        f"{topic} needs working desktop audio/display stacks on this Linux session "
+        "(PipeWire/Pulse for volume; brightnessctl or /sys backlight for brightness)."
     )
+
+
+# Back-compat alias used in older call sites
+def _wsl_hw_hint(topic: str) -> str:
+    return _hw_hint(topic)
 
 
 def _printers_list(_args: dict) -> ToolResult:
@@ -1336,31 +1356,58 @@ def _backlight_dirs() -> list[Path]:
     return [p for p in sorted(root.iterdir()) if (p / "brightness").is_file()]
 
 
+def _brightnessctl_get() -> ToolResult | None:
+    if not which("brightnessctl"):
+        return None
+    for argv in (
+        ["brightnessctl", "-m"],
+        ["sudo", "-n", "brightnessctl", "-m"],
+    ):
+        code, out, err = run_cmd(argv, timeout=10)
+        if code != 0 or not out:
+            continue
+        parts = out.strip().split(",")
+        if len(parts) < 4:
+            continue
+        try:
+            pct = int(parts[3].rstrip("%"))
+        except ValueError:
+            continue
+        return ToolResult(
+            ok=True,
+            message=f"Brightness: {pct}%",
+            data={"percent": pct, "device": parts[0], "supported": True},
+        )
+    return None
+
+
+def _write_sysfs_brightness(path: Path, value: int) -> tuple[bool, str]:
+    """Write backlight brightness; escalate with sudo -n tee when needed."""
+    try:
+        path.write_text(str(value), encoding="utf-8")
+        return True, ""
+    except OSError as exc:
+        code, _, err = run_cmd(
+            ["sudo", "-n", "tee", str(path)],
+            timeout=10,
+            input_text=str(value),
+        )
+        if code == 0:
+            return True, ""
+        return False, err or str(exc)
+
+
 def _get_brightness(_args: dict) -> ToolResult:
-    if which("brightnessctl"):
-        code, out, err = run_cmd(["brightnessctl", "-m"], timeout=10)
-        # machine: device,class,current,percent,max
-        if code == 0 and out:
-            parts = out.strip().split(",")
-            if len(parts) >= 4:
-                pct_s = parts[3].rstrip("%")
-                try:
-                    pct = int(pct_s)
-                except ValueError:
-                    pct = None
-                if pct is not None:
-                    return ToolResult(
-                        ok=True,
-                        message=f"Brightness: {pct}%",
-                        data={"percent": pct, "device": parts[0], "supported": True},
-                    )
+    hit = _brightnessctl_get()
+    if hit is not None:
+        return hit
     dirs = _backlight_dirs()
     if not dirs:
         return ToolResult(
             ok=False,
             message=(
                 "No backlight device (brightnessctl/sysfs). "
-                + _wsl_hw_hint("Brightness")
+                + _hw_hint("Brightness")
             ),
             data={"supported": False},
         )
@@ -1380,23 +1427,28 @@ def _get_brightness(_args: dict) -> ToolResult:
 
 def _set_brightness(args: dict) -> ToolResult:
     pct = max(0, min(100, int(args["percent"])))
+    last_err = ""
     if which("brightnessctl"):
-        code, out, err = run_cmd(["brightnessctl", "set", f"{pct}%"], timeout=10)
-        if code == 0:
-            return ToolResult(
-                ok=True,
-                message=f"Brightness set to {pct}%",
-                data={"percent": pct, "supported": True},
-            )
-        if err or out:
-            return ToolResult(ok=False, message=(err or out)[:4000])
+        for argv in (
+            ["brightnessctl", "set", f"{pct}%"],
+            ["sudo", "-n", "brightnessctl", "set", f"{pct}%"],
+        ):
+            code, out, err = run_cmd(argv, timeout=10)
+            if code == 0:
+                return ToolResult(
+                    ok=True,
+                    message=f"Brightness set to {pct}%",
+                    data={"percent": pct, "supported": True},
+                )
+            last_err = (err or out or f"exit {code}")[:4000]
+        # fall through to sysfs if brightnessctl failed
     dirs = _backlight_dirs()
     if not dirs:
         return ToolResult(
             ok=False,
             message=(
                 "No backlight device to set. "
-                + _wsl_hw_hint("Brightness")
+                + _hw_hint("Brightness")
             ),
             data={"supported": False},
         )
@@ -1404,11 +1456,17 @@ def _set_brightness(args: dict) -> ToolResult:
     try:
         mx = int((d / "max_brightness").read_text(encoding="utf-8").strip())
         val = max(0, min(mx, int(round(mx * pct / 100.0))))
-        (d / "brightness").write_text(str(val), encoding="utf-8")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        return ToolResult(ok=False, message=f"Could not read backlight: {exc}")
+    ok, err = _write_sysfs_brightness(d / "brightness", val)
+    if not ok:
+        tip = (
+            " Install brightnessctl (sudo apt install brightnessctl) "
+            "or allow passwordless tee to /sys/class/backlight/*/brightness."
+        )
         return ToolResult(
             ok=False,
-            message=f"Could not set backlight (need permissions?): {exc}",
+            message=f"Could not set backlight: {err or last_err}.{tip}",
         )
     return ToolResult(
         ok=True,
@@ -1446,10 +1504,6 @@ def _get_contrast(_args: dict) -> ToolResult:
     )
 
 
-def _pactl() -> str | None:
-    return which("pactl")
-
-
 def _parse_pactl_volume(out: str) -> int | None:
     # Volume: front-left: 32768 / 50% / -18.06 dB, ...
     m = re.search(r"(\d+)%", out)
@@ -1458,68 +1512,162 @@ def _parse_pactl_volume(out: str) -> int | None:
     return max(0, min(100, int(m.group(1))))
 
 
+def _parse_wpctl_volume(out: str) -> tuple[int | None, bool]:
+    # Volume: 0.60 [MUTED]
+    muted = "[muted]" in out.lower()
+    m = re.search(r"volume:\s*([0-9.]+)", out, re.I)
+    if not m:
+        return None, muted
+    try:
+        frac = float(m.group(1))
+    except ValueError:
+        return None, muted
+    return max(0, min(100, int(round(frac * 100)))), muted
+
+
+def _volume_backend() -> str | None:
+    """Prefer PipeWire wpctl (PicoSoul), then pactl, then amixer."""
+    if which("wpctl"):
+        return "wpctl"
+    if which("pactl"):
+        return "pactl"
+    if which("amixer"):
+        return "amixer"
+    return None
+
+
+def _volume_missing_msg() -> str:
+    return (
+        "No volume tool found (need wpctl, pactl, or amixer). "
+        "On PicoSoul: ensure PipeWire is running, or "
+        "sudo apt install wireplumber pulseaudio-utils. "
+        + _hw_hint("Volume")
+    )
+
+
 def _volume_get(_args: dict) -> ToolResult:
-    p = _pactl()
-    if not p:
+    backend = _volume_backend()
+    if backend is None:
         return ToolResult(
             ok=False,
-            message="pactl not found (PulseAudio/PipeWire). " + _wsl_hw_hint("Volume"),
+            message=_volume_missing_msg(),
             data={"supported": False},
         )
-    code, out, err = run_cmd([p, "get-sink-volume", "@DEFAULT_SINK@"], timeout=10)
+    if backend == "wpctl":
+        code, out, err = run_cmd(
+            ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], timeout=10
+        )
+        if code != 0:
+            return ToolResult(
+                ok=False,
+                message=(err or out or "wpctl get-volume failed")[:4000],
+                data={"supported": False},
+            )
+        pct, muted = _parse_wpctl_volume(out)
+        if pct is None:
+            return ToolResult(ok=False, message=out[:4000] or "Could not parse volume")
+        msg = f"Volume: {pct}%" + (" (muted)" if muted else "")
+        return ToolResult(
+            ok=True,
+            message=msg,
+            data={"percent": pct, "muted": muted, "supported": True, "backend": "wpctl"},
+        )
+    if backend == "pactl":
+        p = which("pactl")
+        assert p
+        code, out, err = run_cmd([p, "get-sink-volume", "@DEFAULT_SINK@"], timeout=10)
+        if code != 0:
+            return ToolResult(
+                ok=False,
+                message=(err or out or "Could not read volume")[:4000],
+                data={"supported": False},
+            )
+        pct = _parse_pactl_volume(out)
+        if pct is None:
+            return ToolResult(ok=False, message=out[:4000] or "Could not parse volume")
+        mute_code, mute_out, _ = run_cmd(
+            [p, "get-sink-mute", "@DEFAULT_SINK@"], timeout=10
+        )
+        muted = mute_code == 0 and "yes" in (mute_out or "").lower()
+        msg = f"Volume: {pct}%" + (" (muted)" if muted else "")
+        return ToolResult(
+            ok=True,
+            message=msg,
+            data={"percent": pct, "muted": muted, "supported": True, "backend": "pactl"},
+        )
+    # amixer
+    code, out, err = run_cmd(
+        ["amixer", "get", "Master"], timeout=10
+    )
     if code != 0:
-        return ToolResult(
-            ok=False,
-            message=(err or out or "Could not read volume")[:4000],
-            data={"supported": False},
-        )
-    pct = _parse_pactl_volume(out)
+        return ToolResult(ok=False, message=(err or out or "amixer failed")[:4000])
+    pct = _parse_pactl_volume(out)  # also matches NN%
+    muted = "[off]" in out.lower()
     if pct is None:
-        return ToolResult(ok=False, message=out[:4000] or "Could not parse volume")
-    mute_code, mute_out, _ = run_cmd([p, "get-sink-mute", "@DEFAULT_SINK@"], timeout=10)
-    muted = mute_code == 0 and "yes" in (mute_out or "").lower()
+        return ToolResult(ok=False, message=out[:4000] or "Could not parse amixer")
     msg = f"Volume: {pct}%" + (" (muted)" if muted else "")
     return ToolResult(
         ok=True,
         message=msg,
-        data={"percent": pct, "muted": muted, "supported": True},
+        data={"percent": pct, "muted": muted, "supported": True, "backend": "amixer"},
     )
 
 
 def _volume_set(args: dict) -> ToolResult:
-    p = _pactl()
-    if not p:
+    backend = _volume_backend()
+    if backend is None:
         return ToolResult(
-            ok=False,
-            message="pactl not found. " + _wsl_hw_hint("Volume"),
-            data={"supported": False},
+            ok=False, message=_volume_missing_msg(), data={"supported": False}
         )
     pct = max(0, min(100, int(args["percent"])))
-    code, out, err = run_cmd(
-        [p, "set-sink-volume", "@DEFAULT_SINK@", f"{pct}%"], timeout=10
-    )
+    if backend == "wpctl":
+        frac = f"{pct / 100.0:.2f}"
+        code, out, err = run_cmd(
+            ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", frac], timeout=10
+        )
+    elif backend == "pactl":
+        p = which("pactl")
+        assert p
+        code, out, err = run_cmd(
+            [p, "set-sink-volume", "@DEFAULT_SINK@", f"{pct}%"], timeout=10
+        )
+    else:
+        code, out, err = run_cmd(
+            ["amixer", "-q", "set", "Master", f"{pct}%", "unmute"], timeout=10
+        )
     if code != 0:
         return ToolResult(ok=False, message=(err or out or f"exit {code}")[:4000])
     return ToolResult(
         ok=True,
         message=f"Volume set to {pct}%",
-        data={"percent": pct, "supported": True},
+        data={"percent": pct, "supported": True, "backend": backend},
     )
 
 
 def _volume_adjust(args: dict) -> ToolResult:
-    p = _pactl()
-    if not p:
+    backend = _volume_backend()
+    if backend is None:
         return ToolResult(
-            ok=False,
-            message="pactl not found. " + _wsl_hw_hint("Volume"),
-            data={"supported": False},
+            ok=False, message=_volume_missing_msg(), data={"supported": False}
         )
     delta = int(args["delta"])
-    sign = "+" if delta >= 0 else ""
-    code, out, err = run_cmd(
-        [p, "set-sink-volume", "@DEFAULT_SINK@", f"{sign}{delta}%"], timeout=10
-    )
+    if backend == "wpctl":
+        # Relative: 5%+ / 5%-
+        step = f"{abs(delta)}%" + ("+" if delta >= 0 else "-")
+        code, out, err = run_cmd(
+            ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", step], timeout=10
+        )
+    elif backend == "pactl":
+        p = which("pactl")
+        assert p
+        sign = "+" if delta >= 0 else ""
+        code, out, err = run_cmd(
+            [p, "set-sink-volume", "@DEFAULT_SINK@", f"{sign}{delta}%"], timeout=10
+        )
+    else:
+        got = _volume_get({})
+        cur = int((got.data or {}).get("percent") or 50) if got.ok else 50
+        return _volume_set({"percent": max(0, min(100, cur + delta))})
     if code != 0:
         return ToolResult(ok=False, message=(err or out or f"exit {code}")[:4000])
     got = _volume_get({})
@@ -1530,28 +1678,44 @@ def _volume_adjust(args: dict) -> ToolResult:
     return ToolResult(
         ok=True,
         message=msg,
-        data={"delta": delta, "percent": after, "supported": True},
+        data={"delta": delta, "percent": after, "supported": True, "backend": backend},
     )
 
 
 def _volume_mute(args: dict) -> ToolResult:
-    p = _pactl()
-    if not p:
+    backend = _volume_backend()
+    if backend is None:
         return ToolResult(
-            ok=False,
-            message="pactl not found. " + _wsl_hw_hint("Volume"),
-            data={"supported": False},
+            ok=False, message=_volume_missing_msg(), data={"supported": False}
         )
     muted = bool(args.get("muted"))
-    code, out, err = run_cmd(
-        [p, "set-sink-mute", "@DEFAULT_SINK@", "1" if muted else "0"], timeout=10
-    )
+    if backend == "wpctl":
+        code, out, err = run_cmd(
+            [
+                "wpctl",
+                "set-mute",
+                "@DEFAULT_AUDIO_SINK@",
+                "1" if muted else "0",
+            ],
+            timeout=10,
+        )
+    elif backend == "pactl":
+        p = which("pactl")
+        assert p
+        code, out, err = run_cmd(
+            [p, "set-sink-mute", "@DEFAULT_SINK@", "1" if muted else "0"], timeout=10
+        )
+    else:
+        code, out, err = run_cmd(
+            ["amixer", "-q", "set", "Master", "mute" if muted else "unmute"],
+            timeout=10,
+        )
     if code != 0:
         return ToolResult(ok=False, message=(err or out or f"exit {code}")[:4000])
     return ToolResult(
         ok=True,
         message="Muted" if muted else "Unmuted",
-        data={"muted": muted, "supported": True},
+        data={"muted": muted, "supported": True, "backend": backend},
     )
 
 
