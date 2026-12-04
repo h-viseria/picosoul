@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -158,6 +159,11 @@ def _server_argv(server: Path, model: Path, local) -> list[str]:
     want = max(want, _MIN_CTX)
     extra = _strip_ctx_args(extra)
     extra.extend(["-c", str(want)])
+    # Cap threads to real CPUs (E1 often has 2) — oversubscription tanks speed
+    if not any(a == "-t" or a.startswith("-t=") or a == "--threads" for a in extra):
+        threads = os.cpu_count() or 2
+        threads = max(1, min(int(threads), 4))
+        extra.extend(["-t", str(threads)])
     cmd.extend(extra)
     return cmd
 
@@ -172,7 +178,9 @@ class LocalLlamaProvider(LLMProvider):
         local = cfg.llm.local
         self._base = f"http://{local.host}:{local.port}/v1"
         model_name = Path(local.model_path).name or "local"
-        # Prompt is large; leave generation headroom inside 4096 ctx
+        # Prompt is large; leave generation headroom inside 4096 ctx.
+        # Weak CPUs (AMD E1 etc.) need a long HTTP timeout — prompt eval alone
+        # for the tool catalog can take minutes before the first token.
         max_tokens = min(int(cfg.llm.max_tokens), 512)
         self._inner = OpenAICompatProvider(
             base_url=self._base,
@@ -180,6 +188,7 @@ class LocalLlamaProvider(LLMProvider):
             api_key="local",
             max_tokens=max_tokens,
             temperature=cfg.llm.temperature,
+            timeout=600.0,
             label="local-llama",
             send_native_tools=bool(local.native_tools),
             sanitize_tool_names=True,
