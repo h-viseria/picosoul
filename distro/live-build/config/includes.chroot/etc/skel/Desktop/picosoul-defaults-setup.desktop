@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Default apps
+Comment=Choose LibreOffice / ArtCraft / VLC / PhotoCraft defaults
+Exec=picosoul-setup-defaults
+Icon=preferences-desktop-default-applications
+Terminal=true
+Categories=Settings;System;
+StartupNotify=true
