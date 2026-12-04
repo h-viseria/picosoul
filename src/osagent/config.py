@@ -97,6 +97,8 @@ class FirstRunConfig:
     ask_browser: bool = True
     ask_office: bool = True
     ask_pdf: bool = True
+    ask_media: bool = True
+    ask_defaults: bool = True
 
 
 @dataclass
@@ -240,6 +242,8 @@ def load_config(explicit: Path | None = None) -> AppConfig:
         ask_browser=bool(fr_raw.get("ask_browser", default_fr.ask_browser)),
         ask_office=bool(fr_raw.get("ask_office", default_fr.ask_office)),
         ask_pdf=bool(fr_raw.get("ask_pdf", default_fr.ask_pdf)),
+        ask_media=bool(fr_raw.get("ask_media", default_fr.ask_media)),
+        ask_defaults=bool(fr_raw.get("ask_defaults", default_fr.ask_defaults)),
     )
     return AppConfig(
         llm=llm, agent=agent, first_run=first_run, voice=voice, raw=data
