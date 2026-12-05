@@ -55,6 +55,7 @@ _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never wind
 - brightness / resolution / contrast → linux.display.* ONLY (not windows.display.*)
 - volume / mute → linux.volume.* ONLY (wpctl/pactl; not windows.volume.*)
 - apt search/list/install/remove/update/upgradable → linux.packages.*
+- install libreoffice/office / fix failed apt/dpkg install → linux.packages.install (retries+repairs up to 10×)
 - service status/start/stop/restart/list/failed → linux.service.*
 - processes / top / kill → linux.process.* / linux.processes.top
 - network interfaces / routes / ports / ping / dns / wifi / connectivity → linux.network.*
