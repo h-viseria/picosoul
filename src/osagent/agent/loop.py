@@ -10,6 +10,7 @@ from osagent.agent.intents import looks_like_action_without_tool, match_intent
 from osagent.config import AppConfig
 from osagent.platform_info import HostOS
 from osagent.providers.base import ChatMessage, LLMProvider
+from osagent.tools.base import ToolResult
 from osagent.tools.registry import ToolRegistry
 
 # Models without reliable tool-calling can emit this line:
@@ -55,7 +56,7 @@ _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never wind
 - brightness / resolution / contrast → linux.display.* ONLY (not windows.display.*)
 - volume / mute → linux.volume.* ONLY (wpctl/pactl; not windows.volume.*)
 - apt search/list/install/remove/update/upgradable → linux.packages.*
-- install libreoffice/office / fix failed apt/dpkg install → linux.packages.install (retries+repairs up to 10×)
+- install libreoffice/office / fix it / try again / still failing → linux.packages.install (agent loops diagnose→repair→retry up to 10×; redirects apt logs off RO /var/log)
 - service status/start/stop/restart/list/failed → linux.service.*
 - processes / top / kill → linux.process.* / linux.processes.top
 - network interfaces / routes / ports / ping / dns / wifi / connectivity → linux.network.*
@@ -76,6 +77,29 @@ _FORCE_TOOL_MSG = (
     "Pick the correct tool for the user's last request."
 )
 
+# Follow-ups after a failed install ("fix it", "still failing", …)
+_RETRY_INSTALL = re.compile(
+    r"^\s*(?:(?:can\s+you|please|pls)\s+)?"
+    r"(?:"
+    r"fix(?:\s+it)?(?:\s+please)?|"
+    r"repair(?:\s+it)?|"
+    r"retry(?:\s+it)?|"
+    r"try\s+again|"
+    r"debug(?:\s+it)?|"
+    r"(?:it(?:'s|\s+is)?\s+)?(?:still\s+)?fail(?:ing|ed)|"
+    r"same\s+error|"
+    r"keep\s+trying|"
+    r"install(?:\s+it)?\s+again|"
+    r"do\s+it\s+again"
+    r")\s*[.!]?\s*$",
+    re.I,
+)
+_FAILING_INSTALL = re.compile(
+    r"\b(?:install\w*\s+)?(?:is\s+)?fail(?:ing|ed)\b|\bdpkg\b.*\berror\b|"
+    r"\bread[-\s]?only\b.*\blog\b|\boserror\b|\berror\s+code\s*\(?\s*2\s*\)?",
+    re.I,
+)
+
 
 class Agent:
     def __init__(
@@ -94,6 +118,9 @@ class Agent:
         ]
         # When set, a successful LLM tool call may be saved as a learned intent
         self._learn_utterance: str | None = None
+        # Last packages.install target so "fix it" / "it's failing" can re-run
+        self._pending_install: str | None = None
+        self._pending_install_error: str | None = None
 
     def _resolve_platform_tool(self, tool_id: str) -> str | None:
         """Map windows.* ↔ linux.* when the peer tool exists on this host."""
@@ -140,9 +167,47 @@ class Agent:
             .replace("{routing_hints}", hints)
         )
 
+    def _retry_install_from_context(self, text: str) -> dict[str, Any] | None:
+        """If user is asking to fix/retry a failed install, return tool args."""
+        if self._host() != HostOS.LINUX:
+            return None
+        if not self.tools.get("linux.packages.install"):
+            return None
+        raw = (text or "").strip()
+        if not raw:
+            return None
+        pending = (self._pending_install or "").strip()
+        # Explicit fix/retry with no package name → reuse pending (default libreoffice)
+        if _RETRY_INSTALL.match(raw):
+            pkgs = pending or "libreoffice"
+            return {"packages": pkgs, "max_tries": 10}
+        # "it's failing" / readonly log / dpkg error — with or without pending
+        if _FAILING_INSTALL.search(raw) and (
+            pending
+            or re.search(r"\b(libreoffice|office|install|dpkg|apt|log)\b", raw, re.I)
+        ):
+            pkgs = pending or "libreoffice"
+            # Prefer package name if mentioned
+            m = re.search(
+                r"\b(libreoffice(?:-\w+)?|office)\b", raw, re.I
+            )
+            if m:
+                pkgs = m.group(1).lower()
+            return {"packages": pkgs, "max_tries": 10}
+        return None
+
     def handle_user(self, text: str) -> str:
         self.messages.append(ChatMessage(role="user", content=text))
         self._learn_utterance = None
+
+        # 0) Agentic follow-up: "fix it" / "still failing" after a failed install
+        retry_args = self._retry_install_from_context(text)
+        if retry_args:
+            return self._execute_tool(
+                "linux.packages.install",
+                retry_args,
+                assistant_note=f"TOOL linux.packages.install {json.dumps(retry_args)}",
+            )
 
         # 1) Reliable path for clear desktop commands (local models often skip tools)
         intent = match_intent(text, host=self._host())
@@ -289,6 +354,96 @@ class Agent:
             pass
         self._learn_utterance = None
 
+    def _note_install_outcome(self, args: dict[str, Any], tr: Any) -> None:
+        pkgs = str(args.get("packages") or "").strip()
+        if tr.ok:
+            self._pending_install = None
+            self._pending_install_error = None
+            return
+        if pkgs:
+            self._pending_install = pkgs
+        self._pending_install_error = (tr.message or "")[:500]
+
+    @staticmethod
+    def _install_aborted_early(tr: Any) -> bool:
+        """True when install died before the diagnose/repair loop could run."""
+        msg = (tr.message or "").lower()
+        if msg.startswith("oserror") or "read-only file system" in msg:
+            return True
+        if "errno 30" in msg or "readonly" in msg.replace("-", ""):
+            return True
+        data = tr.data if isinstance(getattr(tr, "data", None), dict) else {}
+        attempts = data.get("attempts") if data else None
+        if isinstance(attempts, list) and len(attempts) <= 1:
+            return True
+        return False
+
+    def _execute_install_agentic(
+        self,
+        args: dict[str, Any],
+        *,
+        assistant_note: str | None = None,
+    ) -> Any:
+        """
+        Agentic install loop: each round = diagnose/repair + one apt attempt.
+        Continues until success or 10 rounds (no waiting for the user between rounds).
+        """
+        name = "linux.packages.install"
+        max_rounds = 10
+        try:
+            max_rounds = max(1, min(10, int(args.get("max_tries") or 10)))
+        except (TypeError, ValueError):
+            max_rounds = 10
+
+        confirm = self.cfg.agent.confirm_destructive
+        last_tr = None
+        for round_n in range(1, max_rounds + 1):
+            call_args = dict(args)
+            # One apt attempt per agent round; tool still repairs between calls
+            call_args["max_tries"] = 1
+            call_args["update_first"] = round_n == 1
+            last_tr = self.tools.run(
+                name,
+                call_args,
+                confirm_destructive=confirm if round_n == 1 else False,
+            )
+            self._note_install_outcome(call_args, last_tr)
+            if last_tr.ok:
+                if round_n > 1:
+                    last_tr = ToolResult(
+                        ok=True,
+                        message=(
+                            f"Installed after {round_n} agent rounds. "
+                            + (last_tr.message or "")
+                        ),
+                        data=dict(last_tr.data or {}, agent_rounds=round_n),
+                    )
+                break
+            if round_n >= max_rounds:
+                data = dict(last_tr.data or {})
+                data["agent_rounds"] = round_n
+                last_tr = ToolResult(
+                    ok=False,
+                    message=(
+                        f"Still failing after {round_n} install/debug rounds. "
+                        + (last_tr.message or "")
+                    ),
+                    data=data,
+                )
+                break
+            self.messages.append(
+                ChatMessage(
+                    role="assistant",
+                    content=(
+                        f"Install round {round_n}/{max_rounds} failed — "
+                        f"debugging and retrying. "
+                        f"{(last_tr.message or '')[:200]}"
+                    ),
+                )
+            )
+        assert last_tr is not None
+        return last_tr
+
     def _execute_tool(
         self,
         name: str,
@@ -296,11 +451,14 @@ class Agent:
         *,
         assistant_note: str | None = None,
     ) -> str:
-        tr = self.tools.run(
-            name,
-            args,
-            confirm_destructive=self.cfg.agent.confirm_destructive,
-        )
+        if name == "linux.packages.install":
+            tr = self._execute_install_agentic(args, assistant_note=assistant_note)
+        else:
+            tr = self.tools.run(
+                name,
+                args,
+                confirm_destructive=self.cfg.agent.confirm_destructive,
+            )
         self._maybe_learn(name, args, ok=bool(tr.ok))
         note = assistant_note or f"TOOL {name} {json.dumps(args)}"
         self.messages.append(ChatMessage(role="assistant", content=note))
@@ -308,6 +466,12 @@ class Agent:
         # Fast path (default): action already finished — don't wait on another LLM call
         if not getattr(self.cfg.agent, "narrate_tools", False):
             reply = self._user_facing_tool_reply(name, tr)
+            if name == "linux.packages.install" and not tr.ok and self._pending_install:
+                reply = (
+                    (reply or "").rstrip()
+                    + "\nSay “fix it” or “try again” and I’ll keep diagnosing "
+                    f"and retrying ({self._pending_install})."
+                )
             self.messages.append(ChatMessage(role="assistant", content=reply))
             return reply
 
@@ -353,20 +517,30 @@ class Agent:
                 args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
             except json.JSONDecodeError:
                 args = {}
-            tr = self.tools.run(
-                name,
-                args,
-                confirm_destructive=self.cfg.agent.confirm_destructive,
-            )
+            resolved = self._resolve_platform_tool(name) or name
+            if resolved == "linux.packages.install":
+                tr = self._execute_install_agentic(args)
+            else:
+                tr = self.tools.run(
+                    resolved,
+                    args,
+                    confirm_destructive=self.cfg.agent.confirm_destructive,
+                )
             if tr.ok:
                 any_ok = True
                 # Learn from first successful tool in the batch
                 if self._learn_utterance:
-                    self._maybe_learn(name, args, ok=True)
+                    self._maybe_learn(resolved, args, ok=True)
             else:
                 last_fail = tr.message
-            summary_bits.append(self._user_facing_tool_reply(name, tr))
-            line = f"{name}: {tr.message}"
+                if resolved == "linux.packages.install" and self._pending_install:
+                    last_fail = (
+                        (last_fail or "").rstrip()
+                        + "\nSay “fix it” or “try again” and I’ll keep diagnosing "
+                        f"and retrying ({self._pending_install})."
+                    )
+            summary_bits.append(self._user_facing_tool_reply(resolved, tr))
+            line = f"{resolved}: {tr.message}"
             parts.append(line)
 
         if self._learn_utterance and not any_ok:
