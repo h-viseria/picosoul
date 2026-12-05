@@ -1,0 +1,206 @@
+/* PicoSoul Settings UI */
+const $ = (sel) => document.querySelector(sel);
+const statusEl = $("#status");
+let snapshot = null;
+
+function setStatus(msg, kind) {
+  statusEl.textContent = msg || "";
+  statusEl.className = "status" + (kind ? " " + kind : "");
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok && data && data.message) throw new Error(data.message);
+  return data;
+}
+
+function showSection(id) {
+  document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.remove("active"));
+  const panel = document.getElementById("sec-" + id);
+  const btn = document.querySelector('.nav-item[data-section="' + id + '"]');
+  if (panel) panel.classList.add("active");
+  if (btn) btn.classList.add("active");
+  const titles = { llm: "LLM", apps: "Default apps", desktop: "Desktop", system: "System" };
+  $("#section-title").textContent = titles[id] || id;
+}
+
+function fillLlm(s) {
+  const llm = s.llm;
+  $("#llm-provider").value = llm.provider === "api" ? "api" : "local";
+  const localSel = $("#llm-local-preset");
+  localSel.innerHTML = "";
+  (llm.local_presets || []).forEach((p) => {
+    const o = document.createElement("option");
+    o.value = p.id;
+    o.textContent = p.name;
+    localSel.appendChild(o);
+  });
+  const match = (llm.local_presets || []).find((p) => llm.local.model_path.includes(p.file));
+  if (match) localSel.value = match.id;
+  $("#llm-local-hint").textContent = llm.local.file_present
+    ? "Model file present: " + llm.local.model_path
+    : "Model file not downloaded yet — agent can fetch it on start.";
+
+  const cloudSel = $("#llm-cloud-preset");
+  cloudSel.innerHTML = "";
+  (llm.cloud_presets || []).forEach((p) => {
+    const o = document.createElement("option");
+    o.value = p.id;
+    o.textContent = p.label;
+    cloudSel.appendChild(o);
+  });
+  const cloudMatch = (llm.cloud_presets || []).find((p) => llm.api.base_url.includes(p.id) || llm.api.base_url === p.base_url);
+  if (cloudMatch) cloudSel.value = cloudMatch.id;
+  $("#llm-base-url").value = llm.api.base_url || "";
+  $("#llm-model").value = llm.api.model || "";
+  $("#llm-api-key").placeholder = llm.api.api_key_set ? "Key set (" + llm.api.api_key + ") — leave blank to keep" : "Paste key";
+  toggleLlmFields();
+}
+
+function toggleLlmFields() {
+  const api = $("#llm-provider").value === "api";
+  $("#llm-local-fields").classList.toggle("hidden", api);
+  $("#llm-api-fields").classList.toggle("hidden", !api);
+}
+
+function fillApps(s) {
+  const host = $("#apps-list");
+  host.innerHTML = "";
+  (s.defaults.categories || []).forEach((cat) => {
+    const card = document.createElement("div");
+    card.className = "card";
+    const title = document.createElement("strong");
+    title.textContent = cat.label;
+    const cur = document.createElement("p");
+    cur.className = "hint";
+    cur.textContent = "Current: " + cat.current_label;
+    const row = document.createElement("div");
+    row.className = "choice-row";
+    cat.choices.forEach((ch) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip" + (ch.id === cat.current ? " active" : "") + (!ch.installed && ch.id !== "system" ? " missing" : "");
+      chip.textContent = ch.label + (!ch.installed && ch.id !== "system" ? " *" : "");
+      chip.title = ch.hint || ch.id;
+      chip.addEventListener("click", async () => {
+        setStatus("Saving " + cat.id + "…");
+        try {
+          const r = await api("/api/defaults", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ category: cat.id, app: ch.id, apply: true }),
+          });
+          setStatus(r.message || "Saved", r.ok ? "ok" : "err");
+          await reload();
+        } catch (e) {
+          setStatus(String(e.message || e), "err");
+        }
+      });
+      row.appendChild(chip);
+    });
+    card.appendChild(title);
+    card.appendChild(cur);
+    card.appendChild(row);
+    host.appendChild(card);
+  });
+}
+
+function fillDesktop(s) {
+  $("#wall-path").value = s.desktop.wallpaper || "";
+  $("#wall-current").textContent = s.desktop.wallpaper
+    ? "Active: " + s.desktop.wallpaper
+    : "Using solid brand blue";
+}
+
+function fillSystem(s) {
+  $("#system-info").textContent = [
+    "State dir:     " + s.system.state_dir,
+    "Config local:  " + s.system.config_local,
+    "Defaults JSON: " + s.defaults.path,
+    "",
+    s.system.persistence_hint,
+    "",
+    "Agent chat: say 'open settings' or 'set photos to photocraft'",
+    "MCP: python3 -m osagent.settings --mcp",
+  ].join("\n");
+}
+
+async function reload() {
+  snapshot = await api("/api/snapshot");
+  fillLlm(snapshot);
+  fillApps(snapshot);
+  fillDesktop(snapshot);
+  fillSystem(snapshot);
+}
+
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => showSection(btn.dataset.section));
+});
+
+$("#llm-provider").addEventListener("change", toggleLlmFields);
+$("#llm-cloud-preset").addEventListener("change", () => {
+  const id = $("#llm-cloud-preset").value;
+  const p = (snapshot.llm.cloud_presets || []).find((x) => x.id === id);
+  if (p) {
+    $("#llm-base-url").value = p.base_url;
+    $("#llm-model").value = p.model;
+  }
+});
+
+$("#llm-save").addEventListener("click", async () => {
+  const provider = $("#llm-provider").value;
+  const body = { provider };
+  if (provider === "api") {
+    body.preset = $("#llm-cloud-preset").value;
+    body.api_key = $("#llm-api-key").value;
+    body.base_url = $("#llm-base-url").value;
+    body.model = $("#llm-model").value;
+  } else {
+    body.preset = $("#llm-local-preset").value;
+  }
+  setStatus("Saving LLM…");
+  try {
+    const r = await api("/api/llm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    setStatus(r.message || "Saved", r.ok ? "ok" : "err");
+    await reload();
+  } catch (e) {
+    setStatus(String(e.message || e), "err");
+  }
+});
+
+$("#apps-apply").addEventListener("click", async () => {
+  setStatus("Applying MIME defaults…");
+  try {
+    const r = await api("/api/defaults/apply", { method: "POST", body: "{}" });
+    setStatus(r.message || "Applied", r.ok ? "ok" : "err");
+  } catch (e) {
+    setStatus(String(e.message || e), "err");
+  }
+});
+
+async function wallpaper(body) {
+  setStatus("Updating desktop…");
+  try {
+    const r = await api("/api/desktop/wallpaper", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    setStatus(r.message || "Updated", r.ok ? "ok" : "err");
+    await reload();
+  } catch (e) {
+    setStatus(String(e.message || e), "err");
+  }
+}
+
+$("#wall-set").addEventListener("click", () => wallpaper({ path: $("#wall-path").value }));
+$("#wall-brand").addEventListener("click", () => wallpaper({ path: "" }));
+$("#wall-solid").addEventListener("click", () => wallpaper({ solid_only: true }));
+
+reload().catch((e) => setStatus("Failed to load settings: " + e, "err"));
