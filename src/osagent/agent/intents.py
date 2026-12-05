@@ -357,6 +357,11 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
     ) or re.search(r"\bwhat\b.*\b(apps|programs)\b.*\b(know|indexed|mapped)\b", lower):
         return IntentMatch("system.inventory.status", {}, "inventory status")
 
+    # Settings HTML UI / wallpaper
+    settings = _match_settings(lower)
+    if settings:
+        return settings
+
     # Default apps for file types (LibreOffice / ArtCraft / VLC / PhotoCraft)
     defaults = _match_default_apps(lower)
     if defaults:
@@ -371,6 +376,49 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
             return learned
     except Exception:
         pass
+
+    return None
+
+
+def _match_settings(lower: str) -> IntentMatch | None:
+    """open settings UI / set wallpaper."""
+    if re.search(
+        r"\b(open|show|launch|start)\b.+\b(settings|settings\s+page|settings\s+ui|"
+        r"control\s+panel|preferences\s+page)\b",
+        lower,
+    ) or re.search(
+        r"\b(picosoul\s+settings|settings\s+page|html\s+settings)\b",
+        lower,
+    ) or lower.strip() in {"settings", "open settings", "show settings"}:
+        return IntentMatch("settings.open", {}, "open settings UI")
+
+    if re.search(r"\b(solid\s+blue|brand\s+blue)\b.+\b(wallpaper|background|desktop)\b", lower) or re.search(
+        r"\b(wallpaper|background|desktop)\b.+\b(solid\s+blue|brand\s+blue)\b",
+        lower,
+    ):
+        return IntentMatch(
+            "settings.set_wallpaper",
+            {"solid_only": True},
+            "solid blue desktop",
+        )
+
+    m = re.search(
+        r"\b(?:set|change|use)\b.+\b(?:wallpaper|background)\b.+\b(?:to|as)\s+(?P<path>\S+)\s*$",
+        lower,
+    )
+    if m:
+        return IntentMatch(
+            "settings.set_wallpaper",
+            {"path": m.group("path")},
+            f"set wallpaper {m.group('path')}",
+        )
+
+    if re.search(
+        r"\b(reset|restore|default)\b.+\b(wallpaper|background)\b|"
+        r"\b(wallpaper|background)\b.+\b(brand|picosoul|default)\b",
+        lower,
+    ):
+        return IntentMatch("settings.set_wallpaper", {"path": ""}, "brand wallpaper")
 
     return None
 
