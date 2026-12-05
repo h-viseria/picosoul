@@ -153,6 +153,11 @@ def build_tools() -> list[Tool]:
                         "description": "Max install attempts with repair between (1–10, default 10)",
                         "default": 10,
                     },
+                    "update_first": {
+                        "type": "boolean",
+                        "description": "Run apt-get update before install (default true)",
+                        "default": True,
+                    },
                 },
                 "required": ["packages"],
             },
@@ -767,7 +772,23 @@ def _pkg_install(args: dict) -> ToolResult:
     except (TypeError, ValueError):
         max_tries = 10
     max_tries = max(1, min(10, max_tries))
-    report = install_packages(pkgs, max_tries=max_tries, no_recommends=True)
+    update_first = args.get("update_first")
+    if update_first is None:
+        update_first = True
+    try:
+        report = install_packages(
+            pkgs,
+            max_tries=max_tries,
+            no_recommends=True,
+            update_first=bool(update_first),
+        )
+    except OSError as exc:
+        # Never let RO log crashes escape — surface as a failed attempt
+        return ToolResult(
+            ok=False,
+            message=f"OSError during apt install: {exc}",
+            data={"packages": pkgs, "attempts": [], "diagnosis": [str(exc)]},
+        )
     data = report_to_dict(report)
     return ToolResult(ok=report.ok, message=report.message, data=data)
 
