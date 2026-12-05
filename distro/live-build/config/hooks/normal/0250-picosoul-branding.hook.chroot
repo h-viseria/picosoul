@@ -142,6 +142,7 @@ chmod +x /usr/local/bin/picosoul-repair-persistence 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-fix-netconf 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-setup-llm 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-setup-defaults 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-settings 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-sync-desktop-icons 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-fix-icewm 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-xsession 2>/dev/null || true
