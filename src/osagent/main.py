@@ -63,6 +63,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Create Desktop icons for installed apps + LLM setup",
     )
+    p.add_argument(
+        "--settings",
+        action="store_true",
+        help="Open PicoSoul Settings HTML UI (LLM, apps, desktop)",
+    )
+    p.add_argument(
+        "--settings-mcp",
+        action="store_true",
+        help="Run PicoSoul Settings MCP server on stdio",
+    )
     return p.parse_args(argv)
 
 
@@ -100,6 +110,17 @@ def main(argv: list[str] | None = None) -> int:
         paths = sync_desktop_icons(quiet=False)
         print(f"Desktop icons updated ({len(paths)}).")
         return 0
+
+    if args.settings_mcp:
+        from osagent.settings.mcp_server import run_stdio
+
+        run_stdio()
+        return 0
+
+    if args.settings:
+        from osagent.settings.__main__ import main as settings_main
+
+        return settings_main(["--serve-only"])
 
     # Wi‑Fi (if offline) + optional apps — before any LLM/model work
     if args.once is None:
