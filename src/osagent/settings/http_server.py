@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-import mimetypes
+import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from osagent.settings.core import (
 
 _STATIC = Path(__file__).resolve().parent / "static"
 _httpd: ThreadingHTTPServer | None = None
+_serve_thread: threading.Thread | None = None
 _lock = threading.Lock()
 
 
@@ -93,7 +95,14 @@ class _Handler(BaseHTTPRequestHandler):
     def _file(self, name: str, content_type: str) -> None:
         path = _STATIC / name
         if not path.is_file():
-            return self._json(404, {"ok": False, "message": f"Missing {name}"})
+            return self._json(
+                404,
+                {
+                    "ok": False,
+                    "message": f"Missing UI file {name} (is settings/static in the payload?)",
+                    "path": str(path),
+                },
+            )
         data = path.read_bytes()
         self.send_response(200)
         self._cors()
@@ -113,27 +122,78 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+def _open_browser(url: str) -> None:
+    import os
+
+    if os.name == "nt":
+        try:
+            import webbrowser
+
+            webbrowser.open(url)
+        except Exception:
+            pass
+        return
+    try:
+        subprocess.Popen(
+            ["xdg-open", url],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        pass
+
+
 def ensure_server(*, port: int = SETTINGS_PORT) -> str:
-    """Start background HTTP server if needed; return UI URL."""
-    global _httpd
+    """Start background HTTP server once; return UI URL. Safe to call repeatedly."""
+    global _httpd, _serve_thread
     with _lock:
         if _httpd is not None:
             return f"http://127.0.0.1:{_httpd.server_address[1]}/"
         httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), _Handler)
+        httpd.allow_reuse_address = True
         _httpd = httpd
-        t = threading.Thread(target=httpd.serve_forever, name="picosoul-settings", daemon=True)
+        t = threading.Thread(
+            target=httpd.serve_forever,
+            name="picosoul-settings",
+            daemon=True,
+        )
+        _serve_thread = t
         t.start()
         return f"http://127.0.0.1:{port}/"
 
 
-def serve_forever(*, port: int = SETTINGS_PORT) -> None:
-    """Blocking server (CLI / desktop launcher)."""
-    httpd = ThreadingHTTPServer(("127.0.0.1", int(port)), _Handler)
-    print(f"PicoSoul Settings → http://127.0.0.1:{port}/")
-    print("Press Ctrl+C to stop.")
+def serve_blocking(*, port: int = SETTINGS_PORT, open_browser: bool = True) -> None:
+    """
+    Run settings UI for a desktop launcher / CLI.
+    Starts exactly one server (no double-bind), opens the browser, then blocks.
+    """
+    url = ensure_server(port=port)
+    # Give the listen socket a tick before Brave connects
+    time.sleep(0.35)
+    print(f"PicoSoul Settings → {url}")
+    print("Leave this window open while using Settings. Ctrl+C to stop.")
+    if open_browser:
+        _open_browser(url)
     try:
-        httpd.serve_forever()
+        while True:
+            time.sleep(3600)
     except KeyboardInterrupt:
         pass
     finally:
-        httpd.server_close()
+        global _httpd
+        with _lock:
+            if _httpd is not None:
+                try:
+                    _httpd.shutdown()
+                except Exception:
+                    pass
+                try:
+                    _httpd.server_close()
+                except Exception:
+                    pass
+                _httpd = None
+
+
+# Back-compat name used by older call sites
+def serve_forever(*, port: int = SETTINGS_PORT) -> None:
+    serve_blocking(port=port, open_browser=False)
