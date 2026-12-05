@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.request import urlopen
 
-from osagent.paths import config_dir, project_root
+from osagent.paths import config_dir, project_root, writable_state_dir
 
 DEFAULT_MODEL_NAME = "vosk-model-small-en-us-0.15"
 DEFAULT_MODEL_URL = (
@@ -17,17 +17,19 @@ DEFAULT_MODEL_URL = (
 
 
 def resolve_model_dir(configured: str | None = None) -> Path:
-    """Return model directory path (may not exist yet)."""
+    """Return model directory path (may not exist yet). Prefer writable state on live."""
     if configured:
         p = Path(configured).expanduser()
         if p.is_absolute():
             return p
-        for base in (config_dir(), project_root()):
+        # Relative path: prefer already-extracted locations, else writable state
+        for base in (writable_state_dir(), config_dir(), project_root()):
             cand = (base / p).resolve()
-            if cand.is_dir():
+            if cand.is_dir() and model_ready(cand):
                 return cand
-        return (config_dir() / p).resolve()
-    return (config_dir() / "models" / DEFAULT_MODEL_NAME).resolve()
+        # Download target — never write into read-only squashfs payload
+        return (writable_state_dir() / p).resolve()
+    return (writable_state_dir() / "models" / DEFAULT_MODEL_NAME).resolve()
 
 
 def model_ready(model_dir: Path) -> bool:
