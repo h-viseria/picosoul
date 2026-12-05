@@ -82,6 +82,11 @@ printf '%s\n' \
   'ask_browser = true' \
   'ask_office = true' \
   'ask_pdf = true' \
+  '' \
+  '[voice]' \
+  'enabled = true' \
+  'model_path = "/var/lib/picosoul/models/vosk-model-small-en-us-0.15"' \
+  'model_url = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"' \
   >"$STAGE/config/config.local.toml"
 
 VERSION="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)"
