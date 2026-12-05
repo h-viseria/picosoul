@@ -45,7 +45,7 @@ def run_cmd(
             argv,
             capture_output=True,
             text=True,
-            timeout=max(1, min(int(timeout), 600)),
+            timeout=max(1, min(int(timeout), 1800)),
             input=input_text,
             env=merged,
             cwd=cwd,
