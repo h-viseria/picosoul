@@ -1,13 +1,22 @@
 #!/bin/sh
-# Open PicoSoul Settings (HTML UI from payload). Thin ISO wrapper only.
+# Open PicoSoul Settings (HTML UI from payload). Keep this process running.
 export LANG="${LANG:-C.UTF-8}"
 export LC_ALL="${LC_ALL:-C.UTF-8}"
+
+echo ""
+echo "  Starting PicoSoul Settings…"
+echo "  Browser: http://127.0.0.1:8765/"
+echo "  Leave this terminal open while using Settings."
+echo ""
+
 if command -v picosoul-agent >/dev/null 2>&1; then
   exec picosoul-agent --settings "$@"
 fi
 ROOT="${PICOSOUL_PAYLOAD_MOUNT:-/run/picosoul/payload}/opt/picosoul"
 if [ -d "$ROOT/src/osagent" ]; then
-  export PYTHONPATH="${ROOT}/vendor:${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
+  STATE_VENDOR="${PICOSOUL_STATE_DIR:-/var/lib/picosoul}/vendor"
+  mkdir -p "$STATE_VENDOR" 2>/dev/null || true
+  export PYTHONPATH="${STATE_VENDOR}:${ROOT}/vendor:${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
   exec python3 -m osagent.settings --serve-only "$@"
 fi
 echo "PicoSoul Settings needs the agent payload. Run: picosoul-agent"
