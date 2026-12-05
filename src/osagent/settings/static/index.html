@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PicoSoul Settings</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="nav">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"></div>
+        <div>
+          <div class="brand-name">PicoSoul</div>
+          <div class="brand-sub">Settings</div>
+        </div>
+      </div>
+      <nav>
+        <button type="button" class="nav-item active" data-section="llm">LLM</button>
+        <button type="button" class="nav-item" data-section="apps">Default apps</button>
+        <button type="button" class="nav-item" data-section="desktop">Desktop</button>
+        <button type="button" class="nav-item" data-section="system">System</button>
+      </nav>
+      <p class="nav-foot">Saved under persistence · agent + MCP share this backend</p>
+    </aside>
+
+    <main class="main">
+      <header class="top">
+        <h1 id="section-title">LLM</h1>
+        <p id="status" class="status" role="status"></p>
+      </header>
+
+      <section id="sec-llm" class="panel active">
+        <p class="lead">Choose a local GGUF model or a free/cloud API. Restart the agent after saving.</p>
+        <div class="card">
+          <label class="field">
+            <span>Mode</span>
+            <select id="llm-provider">
+              <option value="local">Local model (llama.cpp)</option>
+              <option value="api">Cloud API</option>
+            </select>
+          </label>
+          <div id="llm-local-fields">
+            <label class="field">
+              <span>Model preset</span>
+              <select id="llm-local-preset"></select>
+            </label>
+            <p class="hint" id="llm-local-hint"></p>
+          </div>
+          <div id="llm-api-fields" class="hidden">
+            <label class="field">
+              <span>Provider</span>
+              <select id="llm-cloud-preset"></select>
+            </label>
+            <label class="field">
+              <span>API key</span>
+              <input id="llm-api-key" type="password" autocomplete="off" placeholder="Paste key" />
+            </label>
+            <label class="field">
+              <span>Base URL</span>
+              <input id="llm-base-url" type="text" />
+            </label>
+            <label class="field">
+              <span>Model id</span>
+              <input id="llm-model" type="text" />
+            </label>
+          </div>
+          <button type="button" class="btn primary" id="llm-save">Save LLM</button>
+        </div>
+      </section>
+
+      <section id="sec-apps" class="panel">
+        <p class="lead">Pick LibreOffice or ArtCraft apps, VLC for media, PhotoCraft for photos.</p>
+        <div id="apps-list" class="stack"></div>
+        <button type="button" class="btn" id="apps-apply">Apply MIME defaults (xdg-mime)</button>
+      </section>
+
+      <section id="sec-desktop" class="panel">
+        <p class="lead">Background colour and wallpaper (IceWM).</p>
+        <div class="card">
+          <label class="field">
+            <span>Image path on this PC</span>
+            <input id="wall-path" type="text" placeholder="/usr/share/picosoul/wallpaper.png" />
+          </label>
+          <div class="row">
+            <button type="button" class="btn primary" id="wall-set">Set wallpaper</button>
+            <button type="button" class="btn" id="wall-brand">Use PicoSoul brand image</button>
+            <button type="button" class="btn" id="wall-solid">Solid blue only</button>
+          </div>
+          <p class="hint" id="wall-current"></p>
+        </div>
+      </section>
+
+      <section id="sec-system" class="panel">
+        <p class="lead">Where settings live on the live USB.</p>
+        <div class="card mono" id="system-info"></div>
+      </section>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
