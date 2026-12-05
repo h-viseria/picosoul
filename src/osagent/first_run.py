@@ -1253,24 +1253,17 @@ def _apt_install(packages: tuple[str, ...]) -> bool:
         print("    lsblk ; sudo picosoul-make-persistence /dev/sdX")
         if not _ask_yn("  Continue apt install anyway (ephemeral)?"):
             return False
-    prefix = _apt_prefix()
-    print("  Running apt-get update…")
-    code, out, err = run_cmd([*prefix, "apt-get", "update"], timeout=300)
-    if code != 0:
-        msg = (err or out)[:500]
-        print(f"  apt-get update failed: {msg}")
-        if "Temporary failure resolving" in msg or "could not resolve" in msg.lower():
-            _hint_connect_network()
-        return False
-    print(f"  Installing: {' '.join(packages)}")
-    code, out, err = run_cmd(
-        [*prefix, "apt-get", "install", "-y", "--", *packages],
-        timeout=600,
-    )
-    if code != 0:
-        msg = (err or out)[:800]
-        print(f"  apt install failed: {msg}")
-        if "Temporary failure resolving" in msg:
+    from osagent.apt_retry import install_packages
+
+    print(f"  Installing (up to 10 tries with repair): {' '.join(packages)}")
+    report = install_packages(list(packages), max_tries=10, no_recommends=True)
+    print(f"  {report.message}")
+    if report.diagnosis and not report.ok:
+        for note in report.diagnosis[:5]:
+            print(f"  · {note}")
+    if not report.ok:
+        blob = report.message.lower()
+        if "resolving" in blob or "network" in blob:
             _hint_connect_network()
         return False
     print("  Installed.")
