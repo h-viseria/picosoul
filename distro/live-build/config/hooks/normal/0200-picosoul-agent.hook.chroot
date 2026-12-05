@@ -60,8 +60,11 @@ picosoul-bootstrap || {
 
 ROOT="${PICOSOUL_PAYLOAD_MOUNT}/opt/picosoul"
 export PICOSOUL_ROOT="$ROOT"
+# Persistence vendor first (voice deps auto-installed here), then payload vendor.
+STATE_VENDOR="${PICOSOUL_STATE_DIR}/vendor"
+mkdir -p "$STATE_VENDOR" 2>/dev/null || true
 # vendor/ = pip --target deps (relocatable). Do NOT use CI venv (3.12≠Bookworm 3.11).
-export PYTHONPATH="${ROOT}/vendor:${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${STATE_VENDOR}:${ROOT}/vendor:${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
 cd "$ROOT" 2>/dev/null || true
 if [ ! -d "$ROOT/vendor" ]; then
   echo "ERROR: payload missing vendor/ — download a newly built squashfs from iso-latest"
