@@ -8,7 +8,7 @@ fi
 [ -n "$DESK" ] || DESK="$HOME/Desktop"
 mkdir -p "$DESK" "$HOME/.local/share/applications" 2>/dev/null || true
 
-# Always ensure helper launchers from skel
+# Always ensure helper launchers from skel (Settings / LLM / defaults)
 if [ -d /etc/skel/Desktop ]; then
   for f in /etc/skel/Desktop/picosoul-*.desktop; do
     [ -f "$f" ] || continue
@@ -20,6 +20,15 @@ if [ -d /etc/skel/Desktop ]; then
       gio set "$DESK/$base" metadata::trusted true >/dev/null 2>&1 || true
     fi
   done
+fi
+# Ensure Settings launcher even if skel missing
+if [ ! -f "$DESK/picosoul-settings.desktop" ] && command -v picosoul-settings >/dev/null 2>&1; then
+  printf '%s\n' \
+    '[Desktop Entry]' 'Type=Application' 'Name=Settings' \
+    'Comment=PicoSoul Settings' 'Exec=picosoul-settings' \
+    'Icon=preferences-system' 'Terminal=false' \
+    >"$DESK/picosoul-settings.desktop"
+  chmod +x "$DESK/picosoul-settings.desktop" 2>/dev/null || true
 fi
 
 # Copy vendor .desktop for installed apps onto Desktop (no agent needed)
