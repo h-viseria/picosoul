@@ -151,8 +151,22 @@ class VoiceSession:
             from vosk import KaldiRecognizer, Model  # type: ignore
         except ImportError as exc:
             raise RuntimeError(
-                "Voice deps missing. Install with: "
-                'pip install vosk sounddevice  (or requirements-voice.txt)'
+                "Voice libraries missing (vosk / sounddevice).\n"
+                "  On PicoSoul: rebuild/update the agent payload "
+                "(requirements-payload includes them), then:\n"
+                "    sudo apt-get install -y libportaudio2\n"
+                "  Dev: pip install -r requirements-voice.txt\n"
+                f"  Detail: {exc}"
+            ) from exc
+        # PortAudio missing → sounddevice imports but open() fails with cryptic OSError
+        try:
+            sd.query_devices()
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(
+                "Microphone backend failed (PortAudio / PipeWire).\n"
+                "  sudo apt-get install -y libportaudio2\n"
+                "  Check: wpctl status   and unmute the mic\n"
+                f"  Detail: {exc}"
             ) from exc
 
         from osagent.voice.models import ensure_vosk_model
