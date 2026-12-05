@@ -356,26 +356,20 @@ def set_wallpaper(source: str | None = None, *, solid_only: bool = False) -> dic
 
 def open_settings_ui(*, port: int = SETTINGS_PORT, open_browser: bool = True) -> dict[str, Any]:
     """Start (or reuse) the local settings HTTP server and open the browser."""
-    from osagent.settings.http_server import ensure_server
+    import time
+
+    from osagent.settings.http_server import _open_browser, ensure_server
 
     url = ensure_server(port=port)
-    if open_browser and os.name != "nt":
-        try:
-            subprocess.Popen(
-                ["xdg-open", url],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except OSError:
-            pass
-    elif open_browser:
-        try:
-            import webbrowser
-
-            webbrowser.open(url)
-        except Exception:
-            pass
-    return {"ok": True, "message": f"Settings UI: {url}", "url": url}
+    # Avoid Brave "site can't be reached" before the listen socket is ready
+    time.sleep(0.35)
+    if open_browser:
+        _open_browser(url)
+    return {
+        "ok": True,
+        "message": f"Settings UI: {url} (keep the agent / settings window open)",
+        "url": url,
+    }
 
 
 _server_lock = threading.Lock()
