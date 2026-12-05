@@ -2,8 +2,8 @@
 Type=Application
 Name=LLM setup
 Comment=Configure local or cloud LLM for PicoSoul
-Exec=picosoul-setup-llm
+Exec=picosoul-settings
 Icon=utilities-terminal
-Terminal=true
+Terminal=false
 Categories=Settings;System;
 StartupNotify=true
