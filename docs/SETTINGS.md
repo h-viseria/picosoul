@@ -11,6 +11,18 @@ Chrome-style settings UI for LLM, default apps, and desktop. Lives in the
 
 Serves `http://127.0.0.1:8765/` from the payload Python stdlib HTTP server.
 
+**Keep the Settings / agent window open** — closing it stops the local server
+(Brave will then say “site can’t be reached”).
+
+Quick check:
+
+```bash
+picosoul-settings
+# in another terminal:
+curl -s http://127.0.0.1:8765/api/health
+```
+
+
 ## MCP (stdio)
 
 ```bash
