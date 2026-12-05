@@ -370,6 +370,8 @@ class Agent:
         msg = (tr.message or "").lower()
         if msg.startswith("oserror") or "read-only file system" in msg:
             return True
+        if "stale file handle" in msg or "errno 116" in msg or "estale" in msg:
+            return True
         if "errno 30" in msg or "readonly" in msg.replace("-", ""):
             return True
         data = tr.data if isinstance(getattr(tr, "data", None), dict) else {}
@@ -385,62 +387,105 @@ class Agent:
         assistant_note: str | None = None,
     ) -> Any:
         """
-        Agentic install loop: each round = diagnose/repair + one apt attempt.
-        Continues until success or 10 rounds (no waiting for the user between rounds).
+        Agentic install: repair broken /var/log/apt (ESTALE) first, then one
+        apt_retry pass with up to 10 diagnose→repair→install tries.
+        If that still fails with a log/ESTALE error, re-bind logs and retry
+        one more full pass (2×10 max) — so “fix it” is not the same noop.
         """
         name = "linux.packages.install"
-        max_rounds = 10
         try:
-            max_rounds = max(1, min(10, int(args.get("max_tries") or 10)))
+            max_tries = max(1, min(10, int(args.get("max_tries") or 10)))
         except (TypeError, ValueError):
-            max_rounds = 10
+            max_tries = 10
 
         confirm = self.cfg.agent.confirm_destructive
+
+        # Pre-flight: always rebuild /var/log/apt bind before apt
+        try:
+            from osagent.apt_retry import repair_var_log_apt
+
+            pre = repair_var_log_apt()
+            self.messages.append(
+                ChatMessage(
+                    role="assistant",
+                    content=f"Pre-repair apt logs: {pre.detail[:240]}",
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.messages.append(
+                ChatMessage(
+                    role="assistant",
+                    content=f"Pre-repair apt logs failed: {exc}",
+                )
+            )
+
         last_tr = None
-        for round_n in range(1, max_rounds + 1):
+        for pass_n in range(1, 3):  # at most 2 full passes
             call_args = dict(args)
-            # One apt attempt per agent round; tool still repairs between calls
-            call_args["max_tries"] = 1
-            call_args["update_first"] = round_n == 1
+            call_args["max_tries"] = max_tries
+            call_args["update_first"] = True
             last_tr = self.tools.run(
                 name,
                 call_args,
-                confirm_destructive=confirm if round_n == 1 else False,
+                confirm_destructive=confirm if pass_n == 1 else False,
             )
             self._note_install_outcome(call_args, last_tr)
             if last_tr.ok:
-                if round_n > 1:
+                if pass_n > 1:
                     last_tr = ToolResult(
                         ok=True,
                         message=(
-                            f"Installed after {round_n} agent rounds. "
+                            f"Installed on repair pass {pass_n}. "
                             + (last_tr.message or "")
                         ),
-                        data=dict(last_tr.data or {}, agent_rounds=round_n),
+                        data=dict(last_tr.data or {}, agent_passes=pass_n),
                     )
                 break
-            if round_n >= max_rounds:
+
+            msg = (last_tr.message or "").lower()
+            log_stuck = any(
+                s in msg
+                for s in (
+                    "stale file handle",
+                    "errno 116",
+                    "term.log",
+                    "/var/log/apt",
+                    "errno 30",
+                    "read-only",
+                )
+            )
+            if pass_n >= 2 or not log_stuck:
                 data = dict(last_tr.data or {})
-                data["agent_rounds"] = round_n
+                data["agent_passes"] = pass_n
+                hint = ""
+                if log_stuck:
+                    hint = (
+                        " Apt log path still broken after bind-mount — "
+                        "try: sudo mount -t tmpfs -o size=32M picosoul-aptlog /var/log/apt"
+                    )
                 last_tr = ToolResult(
                     ok=False,
-                    message=(
-                        f"Still failing after {round_n} install/debug rounds. "
-                        + (last_tr.message or "")
-                    ),
+                    message=(last_tr.message or "") + hint,
                     data=data,
                 )
                 break
+
             self.messages.append(
                 ChatMessage(
                     role="assistant",
                     content=(
-                        f"Install round {round_n}/{max_rounds} failed — "
-                        f"debugging and retrying. "
-                        f"{(last_tr.message or '')[:200]}"
+                        f"Pass {pass_n} hit broken apt logs — "
+                        "re-binding /var/log/apt and retrying full install…"
                     ),
                 )
             )
+            try:
+                from osagent.apt_retry import repair_var_log_apt
+
+                repair_var_log_apt()
+            except Exception:
+                pass
+
         assert last_tr is not None
         return last_tr
 
@@ -469,8 +514,8 @@ class Agent:
             if name == "linux.packages.install" and not tr.ok and self._pending_install:
                 reply = (
                     (reply or "").rstrip()
-                    + "\nSay “fix it” or “try again” and I’ll keep diagnosing "
-                    f"and retrying ({self._pending_install})."
+                    + "\nSay “fix it” to re-bind /var/log/apt and retry "
+                    f"({self._pending_install})."
                 )
             self.messages.append(ChatMessage(role="assistant", content=reply))
             return reply
