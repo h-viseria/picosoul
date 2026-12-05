@@ -106,14 +106,17 @@ class InventoryStore:
             tmp.replace(self.path)
         except OSError:
             # Payload/squashfs was chosen earlier — relocate to a writable dir
-            self.path = writable_state_dir() / "inventory.json"
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(
-                json.dumps(self._data, indent=2, ensure_ascii=True),
-                encoding="utf-8",
-            )
-            tmp.replace(self.path)
+            try:
+                self.path = writable_state_dir() / "inventory.json"
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(
+                    json.dumps(self._data, indent=2, ensure_ascii=True),
+                    encoding="utf-8",
+                )
+                tmp.replace(self.path)
+            except OSError:
+                pass
 
     def save(self) -> None:
         with self._lock:
