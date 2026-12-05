@@ -1,0 +1,39 @@
+# PicoSoul Settings (HTML + MCP)
+
+Chrome-style settings UI for LLM, default apps, and desktop. Lives in the
+**payload** (not the thin ISO). Values persist under `/var/lib/picosoul/`.
+
+## Open the UI
+
+- Desktop icon: **Settings** (also **LLM setup** / **Default apps**)
+- Shell: `picosoul-settings` or `picosoul-agent --settings`
+- Agent chat: `open settings`
+
+Serves `http://127.0.0.1:8765/` from the payload Python stdlib HTTP server.
+
+## MCP (stdio)
+
+```bash
+picosoul-agent --settings-mcp
+# or once payload is mounted:
+python3 -m osagent.settings --mcp
+```
+
+Tools: `settings_get`, `settings_set_llm`, `settings_set_default_app`,
+`settings_apply_defaults`, `settings_set_wallpaper`, `settings_open_ui`.
+
+## Agent tools
+
+Same backend: `settings.open`, `settings.set_llm`, `settings.set_wallpaper`,
+`apps.defaults`.
+
+## Persistence files
+
+| File | Purpose |
+|------|---------|
+| `/var/lib/picosoul/config.local.toml` | LLM provider / model / API key |
+| `/var/lib/picosoul/default_apps.json` | File-type → app prefs |
+| `/var/lib/picosoul/wallpaper.png` | Custom wallpaper copy |
+| `~/.icewm/prefoverride` | Active IceWM background |
+
+ISO only ships tiny `.desktop` + `picosoul-settings` wrapper (a few KB).
