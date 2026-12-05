@@ -71,6 +71,8 @@ rtkit
 pavucontrol
 # Volume CLI for agent (pipewire-pulse alone does not ship pactl)
 pulseaudio-utils
+# PortAudio for agent mic capture (Python sounddevice / "start audio")
+libportaudio2
 # Backlight control (sysfs often needs root; brightnessctl + udev helps)
 brightnessctl
 # optional BT headsets
