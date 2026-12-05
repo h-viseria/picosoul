@@ -142,27 +142,27 @@ CATALOG: tuple[DesktopApp, ...] = (
         categories="Network;WebBrowser;",
     ),
     DesktopApp(
-        id="llm-setup",
-        name="LLM setup",
-        bins=("picosoul-setup-llm",),
+        id="settings",
+        name="Settings",
+        bins=("picosoul-settings",),
         system_desktops=(),
-        exec_cmd="picosoul-setup-llm",
-        icon="utilities-terminal",
+        exec_cmd="picosoul-settings",
+        icon="preferences-system",
         categories="Settings;System;",
-        terminal=True,
-        comment="Configure local or cloud LLM for PicoSoul",
+        terminal=False,
+        comment="PicoSoul Settings — LLM, default apps, desktop",
         always=True,
     ),
     DesktopApp(
-        id="defaults-setup",
-        name="Default apps",
-        bins=("picosoul-setup-defaults",),
+        id="llm-setup",
+        name="LLM setup",
+        bins=("picosoul-settings", "picosoul-setup-llm"),
         system_desktops=(),
-        exec_cmd="picosoul-setup-defaults",
-        icon="preferences-desktop-default-applications",
+        exec_cmd="picosoul-settings",
+        icon="utilities-terminal",
         categories="Settings;System;",
-        terminal=True,
-        comment="Choose LibreOffice / ArtCraft / VLC / PhotoCraft defaults",
+        terminal=False,
+        comment="Configure local or cloud LLM (Settings UI)",
         always=True,
     ),
 )
@@ -231,7 +231,7 @@ def _app_available(app: DesktopApp) -> bool:
         if any(_bin_on_disk(b) for b in app.bins):
             return True
         # Helpers shipped on the ISO — still place the icon
-        return app.id in {"llm-setup", "defaults-setup"}
+        return app.id in {"settings", "llm-setup", "defaults-setup"}
 
     # Prefer component .desktop (Writer vs Calc vs Impress)
     if app.system_desktops and _find_system_desktop(app.system_desktops) is not None:
