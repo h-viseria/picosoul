@@ -241,8 +241,9 @@ def launch_linux_app(
             message=(
                 f"LibreOffice not installed (needed for {key}). "
                 f"Install with: sudo apt install {apt_pkg}\n"
-                "Or run: sudo apt install libreoffice-writer libreoffice-calc "
-                "libreoffice-impress"
+                "Ask PicoSoul: install libreoffice  "
+                "(retries/repairs apt/dpkg up to 10×), or: "
+                "sudo apt install libreoffice-writer libreoffice-calc libreoffice-impress"
             ),
             data={"target": raw, "install": apt_pkg, "missing": "libreoffice"},
         )
