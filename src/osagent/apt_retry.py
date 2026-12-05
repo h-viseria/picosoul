@@ -13,7 +13,6 @@ from osagent.tools.linux_exec import package_manager, run_cmd, which
 
 _SAFE_PKG = re.compile(r"^[a-z0-9][a-z0-9.+_-]*$", re.I)
 
-# LibreOffice metapackage pulls a lot; prefer components (writer first).
 _OFFICE_EXPAND: dict[str, tuple[str, ...]] = {
     "libreoffice": (
         "libreoffice-writer",
@@ -35,8 +34,12 @@ _OFFICE_EXPAND: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# apt/dpkg often fail on live USB when /var/log is read-only (Errno 30).
+# Never rely on /var/log/apt on live USB (RO / ESTALE overlay handles).
 _APT_LOG_DIR = Path("/tmp/picosoul-apt-logs")
+_VAR_LOG_APT_BIND = Path("/tmp/picosoul-var-log-apt")
+_APT_CONF = Path("/tmp/picosoul-apt.conf")
+_CLASSIC_APT_LOG = Path("/var/log/apt")
+_CLASSIC_TERM = Path("/var/log/apt/term.log")
 
 
 @dataclass
@@ -64,47 +67,115 @@ def _apt_prefix() -> list[str]:
 
 
 def _env() -> dict[str, str]:
-    return {
+    env = {
         "DEBIAN_FRONTEND": "noninteractive",
         "APT_LISTCHANGES_FRONTEND": "none",
         "NEEDRESTART_MODE": "a",
     }
+    # Force our apt.conf (overrides /etc/apt absolute Dir::Log paths)
+    if _APT_CONF.is_file():
+        env["APT_CONFIG"] = str(_APT_CONF)
+    return env
 
 
 def _run(argv: list[str], *, timeout: int = 600) -> tuple[int, str, str]:
     return run_cmd(argv, timeout=timeout, env=_env())
 
 
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _safe_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def _path_broken(path: Path) -> str | None:
+    """Return error string if path is RO / ESTALE / unusable; else None."""
+    try:
+        if path.exists():
+            if path.is_dir():
+                probe = path / ".picosoul_write_probe"
+                probe.write_text("ok", encoding="utf-8")
+                probe.unlink(missing_ok=True)
+            else:
+                # file: try append open
+                with path.open("a", encoding="utf-8"):
+                    pass
+        return None
+    except OSError as exc:
+        return str(exc)
+
+
+def _looks_stale_or_bad_log(text: str) -> bool:
+    t = (text or "").lower()
+    keys = (
+        "stale file handle",
+        "errno 116",
+        "[errno 116]",
+        "estale",
+        "read-only file system",
+        "readonly file system",
+        "errno 30",
+        "[errno 30]",
+        "erofs",
+    )
+    if any(k in t for k in keys):
+        return True
+    if "term.log" in t and ("error" in t or "oserror" in t or "errno" in t):
+        return True
+    return "oserror" in t and ("log" in t or "stale" in t or "read-only" in t)
+
+
 def _ensure_apt_log_dir() -> Path:
-    """Writable log dir so apt/dpkg never touch a RO /var/log."""
     try:
         _APT_LOG_DIR.mkdir(parents=True, exist_ok=True)
         probe = _APT_LOG_DIR / ".write_probe"
         probe.write_text("ok", encoding="utf-8")
         probe.unlink(missing_ok=True)
+        (_APT_LOG_DIR / "term.log").touch(exist_ok=True)
+        (_APT_LOG_DIR / "history.log").touch(exist_ok=True)
+        (_APT_LOG_DIR / "dpkg.log").touch(exist_ok=True)
     except OSError:
-        # Last resort under /tmp root
-        alt = Path("/tmp")
-        try:
-            alt.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
-        return alt
+        return Path("/tmp")
     return _APT_LOG_DIR
+
+
+def _write_apt_conf(log_dir: Path) -> None:
+    """Drop-in apt config so Terminal/History never resolve to /var/log/apt."""
+    body = (
+        f'Dir::Log "{log_dir}";\n'
+        f'Dir::Log::Terminal "{log_dir / "term.log"}";\n'
+        f'Dir::Log::History "{log_dir / "history.log"}";\n'
+        f'DPkg::Log "{log_dir / "dpkg.log"}";\n'
+        'APT::Get::Assume-Yes "true";\n'
+        'Dpkg::Use-Pty "0";\n'
+    )
+    try:
+        _APT_CONF.write_text(body, encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _apt_log_opts() -> list[str]:
     log_dir = _ensure_apt_log_dir()
-    dpkg_log = str(log_dir / "dpkg.log")
+    _write_apt_conf(log_dir)
+    # Absolute paths — relative Terminal= still breaks when conf.d sets absolutes
     return [
         "-o",
         f"Dir::Log={log_dir}",
         "-o",
-        "Dir::Log::Terminal=term.log",
+        f"Dir::Log::Terminal={log_dir / 'term.log'}",
         "-o",
-        "Dir::Log::History=history.log",
+        f"Dir::Log::History={log_dir / 'history.log'}",
         "-o",
-        f"DPkg::Log={dpkg_log}",
+        f"DPkg::Log={log_dir / 'dpkg.log'}",
     ]
 
 
@@ -113,24 +184,102 @@ def _dpkg_log_args() -> list[str]:
     return [f"--log={log_dir / 'dpkg.log'}"]
 
 
-def _looks_readonly(text: str) -> bool:
-    t = (text or "").lower()
-    if any(
-        s in t
-        for s in (
-            "read-only file system",
-            "readonly file system",
-            "errno 30",
-            "[errno 30]",
-            "erofs",
-        )
-    ):
+def _mountpoint(path: Path) -> bool:
+    code, out, _ = _run(["mountpoint", "-q", str(path)], timeout=5)
+    if code == 0:
         return True
-    return "oserror" in t and ("log" in t or "read-only" in t or "readonly" in t)
+    # mountpoint may be missing — parse /proc/mounts
+    try:
+        text = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    target = str(path)
+    return any(f" {target} " in ln for ln in text.splitlines())
+
+
+def repair_var_log_apt() -> InstallAttempt:
+    """
+    Replace broken /var/log/apt (ESTALE / RO overlay) with a bind-mount from /tmp.
+    This is the real fix when apt keeps opening /var/log/apt/term.log despite -o flags
+    (postinst scripts, libapt defaults, conf.d absolute paths).
+    """
+    prefix = _apt_prefix()
+    log_dir = _ensure_apt_log_dir()
+    _write_apt_conf(log_dir)
+    bits: list[str] = [f"APT_CONFIG→{_APT_CONF}", f"Dir::Log→{log_dir}"]
+
+    # Staging dir for bind
+    try:
+        _VAR_LOG_APT_BIND.mkdir(parents=True, exist_ok=True)
+        (_VAR_LOG_APT_BIND / "term.log").touch(exist_ok=True)
+        (_VAR_LOG_APT_BIND / "history.log").touch(exist_ok=True)
+        (_VAR_LOG_APT_BIND / "eipp.log.xz").touch(exist_ok=True)
+    except OSError as exc:
+        bits.append(f"stage_dir: {exc}")
+
+    broken = _path_broken(_CLASSIC_APT_LOG) or _path_broken(_CLASSIC_TERM)
+    if broken:
+        bits.append(f"detected_broken: {broken}")
+
+    # Always prefer a clean bind over a known-bad /var/log/apt
+    if _mountpoint(_CLASSIC_APT_LOG):
+        c, o, e = _run([*prefix, "umount", "-l", str(_CLASSIC_APT_LOG)], timeout=30)
+        bits.append(f"umount={c}")
+
+    # Ensure mount point directory exists (may fail with ESTALE on the dir itself)
+    c, o, e = _run([*prefix, "mkdir", "-p", str(_CLASSIC_APT_LOG)], timeout=15)
+    if c != 0:
+        # Parent /var/log might allow rename-aside of stale apt dir
+        stale_aside = Path("/var/log/apt.stale-picosoul")
+        _run(
+            [*prefix, "mv", "-f", str(_CLASSIC_APT_LOG), str(stale_aside)],
+            timeout=15,
+        )
+        c2, _, e2 = _run([*prefix, "mkdir", "-p", str(_CLASSIC_APT_LOG)], timeout=15)
+        bits.append(f"recreate_apt_dir={c2} {e2 or e or ''}".strip())
+    else:
+        bits.append("mkdir /var/log/apt ok")
+
+    # Bind mount fresh writable tree
+    c, o, e = _run(
+        [*prefix, "mount", "--bind", str(_VAR_LOG_APT_BIND), str(_CLASSIC_APT_LOG)],
+        timeout=30,
+    )
+    if c != 0:
+        # Fallback: tmpfs directly on /var/log/apt
+        c2, o2, e2 = _run(
+            [
+                *prefix,
+                "mount",
+                "-t",
+                "tmpfs",
+                "-o",
+                "size=32M,mode=0755",
+                "picosoul-aptlog",
+                str(_CLASSIC_APT_LOG),
+            ],
+            timeout=30,
+        )
+        bits.append(f"tmpfs_mount={c2} {(e2 or o2 or '')[:120]}")
+        if c2 == 0:
+            _run([*prefix, "touch", str(_CLASSIC_TERM)], timeout=10)
+            _run(
+                [*prefix, "touch", str(_CLASSIC_APT_LOG / "history.log")],
+                timeout=10,
+            )
+    else:
+        bits.append("bind_mount ok")
+
+    # Verify classic path is writable now
+    still = _path_broken(_CLASSIC_APT_LOG)
+    if still:
+        bits.append(f"still_broken: {still}")
+        return InstallAttempt(0, "fix_stale_apt_logs", False, "; ".join(bits))
+    bits.append("/var/log/apt writable")
+    return InstallAttempt(0, "fix_stale_apt_logs", True, "; ".join(bits))
 
 
 def expand_packages(packages: list[str] | tuple[str, ...]) -> list[str]:
-    """Expand aliases like libreoffice → writer/calc/impress/gtk3."""
     out: list[str] = []
     seen: set[str] = set()
     for raw in packages:
@@ -155,22 +304,17 @@ def _pkg_installed(name: str) -> bool:
             timeout=20,
         )
         return code == 0 and "install ok installed" in (out or "")
-    except OSError as exc:
+    except OSError:
         return False
 
 
 def diagnose() -> list[str]:
-    """Collect clues for dpkg/apt failures (space, locks, broken pkgs, RO logs)."""
     notes: list[str] = []
-    for mount in ("/", "/var", "/var/cache/apt", "/var/log", "/tmp"):
+    for mount in ("/", "/var", "/var/cache/apt", "/tmp"):
         try:
             st = os.statvfs(mount)
             free_mb = (st.f_bavail * st.f_frsize) // (1024 * 1024)
-            ro = False
-            flags = getattr(st, "f_flag", None)
-            if flags is not None and hasattr(os, "ST_RDONLY"):
-                ro = bool(flags & os.ST_RDONLY)
-            notes.append(f"free_space {mount}={free_mb}MiB{' RO' if ro else ''}")
+            notes.append(f"free_space {mount}={free_mb}MiB")
             if free_mb < 400 and mount in {"/", "/var", "/var/cache/apt"}:
                 notes.append(
                     f"LOW_SPACE on {mount} ({free_mb}MiB) — LibreOffice needs "
@@ -179,17 +323,9 @@ def diagnose() -> list[str]:
         except OSError as exc:
             notes.append(f"statvfs {mount}: {exc}")
 
-    # Detect RO /var/log by probing a write
-    for log_root in (Path("/var/log"), Path("/var/log/apt")):
-        try:
-            if not log_root.exists():
-                notes.append(f"missing {log_root}")
-                continue
-            probe = log_root / ".picosoul_write_probe"
-            probe.write_text("ok", encoding="utf-8")
-            probe.unlink(missing_ok=True)
-        except OSError as exc:
-            notes.append(f"READ_ONLY_LOG {log_root}: {exc}")
+    broken = _path_broken(_CLASSIC_APT_LOG) or _path_broken(_CLASSIC_TERM)
+    if broken:
+        notes.append(f"STALE_OR_BAD_LOG /var/log/apt: {broken}")
 
     for lock in (
         "/var/lib/dpkg/lock-frontend",
@@ -197,32 +333,42 @@ def diagnose() -> list[str]:
         "/var/cache/apt/archives/lock",
         "/var/lib/apt/lists/lock",
     ):
-        if Path(lock).exists():
-            notes.append(f"lock_present {lock}")
+        try:
+            if Path(lock).exists():
+                notes.append(f"lock_present {lock}")
+        except OSError as exc:
+            notes.append(f"lock_check {lock}: {exc}")
 
     try:
-        code, out, err = _run([*_apt_prefix(), "dpkg", *_dpkg_log_args(), "--audit"], timeout=60)
+        _, out, err = _run(
+            [*_apt_prefix(), "dpkg", *_dpkg_log_args(), "--audit"],
+            timeout=60,
+        )
         blob = ((out or "") + "\n" + (err or "")).strip()
         if blob:
             notes.append("dpkg_audit: " + blob[:400])
     except OSError as exc:
         notes.append(f"dpkg_audit_error: {exc}")
 
+    # Only read OUR logs — never touch classic term.log (ESTALE)
     for log in (
-        "/var/log/apt/term.log",
-        "/var/log/dpkg.log",
         str(_APT_LOG_DIR / "term.log"),
         str(_APT_LOG_DIR / "dpkg.log"),
+        str(_VAR_LOG_APT_BIND / "term.log"),
     ):
         path = Path(log)
-        if not path.is_file():
+        if not _safe_is_file(path):
             continue
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-30:]
             interesting = [
                 ln
                 for ln in lines
-                if re.search(r"error|failed|dpkg returned|not enough|read-only", ln, re.I)
+                if re.search(
+                    r"error|failed|dpkg returned|not enough|read-only|stale",
+                    ln,
+                    re.I,
+                )
             ]
             if interesting:
                 notes.append(f"{log}: " + " | ".join(interesting[-5:])[:500])
@@ -233,39 +379,13 @@ def diagnose() -> list[str]:
 
 
 def repair_step(step: str) -> InstallAttempt:
-    """One repair action. Returns attempt record."""
     prefix = _apt_prefix()
     try:
         if step == "wait_locks":
             time.sleep(2)
             return InstallAttempt(0, step, True, "waited for locks")
-        if step == "fix_readonly_logs":
-            log_dir = _ensure_apt_log_dir()
-            # Best-effort: make classic paths writable via bind or symlink replacement
-            detail_bits = [f"apt logs → {log_dir}"]
-            for classic in ("/var/log/apt",):
-                p = Path(classic)
-                try:
-                    if p.is_dir():
-                        # If RO, leave it; apt uses Dir::Log override
-                        probe = p / ".picosoul_write_probe"
-                        try:
-                            probe.write_text("ok", encoding="utf-8")
-                            probe.unlink(missing_ok=True)
-                            detail_bits.append(f"{classic} writable")
-                        except OSError:
-                            detail_bits.append(f"{classic} RO — using {log_dir}")
-                    else:
-                        # Create under /tmp and symlink if parent writable
-                        detail_bits.append(f"{classic} missing")
-                except OSError as exc:
-                    detail_bits.append(f"{classic}: {exc}")
-            # Ensure dpkg can write its log
-            try:
-                (log_dir / "dpkg.log").touch(exist_ok=True)
-            except OSError as exc:
-                detail_bits.append(f"touch dpkg.log: {exc}")
-            return InstallAttempt(0, step, True, "; ".join(detail_bits))
+        if step in {"fix_readonly_logs", "fix_stale_apt_logs"}:
+            return repair_var_log_apt()
         if step == "clear_stale_locks":
             running = False
             for pat in ("apt-get", "apt", "dpkg", "unattended-upgr"):
@@ -284,11 +404,14 @@ def repair_step(step: str) -> InstallAttempt:
                 "/var/cache/apt/archives/lock",
                 "/var/lib/apt/lists/lock",
             ):
-                p = Path(lock)
-                if p.exists():
-                    c, _, _ = _run([*prefix, "rm", "-f", lock], timeout=10)
-                    if c == 0:
-                        removed.append(lock)
+                try:
+                    if Path(lock).exists():
+                        c, _, _ = _run([*prefix, "rm", "-f", lock], timeout=10)
+                        if c == 0:
+                            removed.append(lock)
+                except OSError:
+                    _run([*prefix, "rm", "-f", lock], timeout=10)
+                    removed.append(lock)
             return InstallAttempt(
                 0, step, True, "cleared: " + (", ".join(removed) if removed else "none")
             )
@@ -324,6 +447,7 @@ def repair_step(step: str) -> InstallAttempt:
 
 def _install_once(packages: list[str], *, no_recommends: bool) -> tuple[bool, str]:
     prefix = _apt_prefix()
+    # Refresh conf + opts every attempt
     cmd = [*prefix, "apt-get", *_apt_log_opts(), "install", "-y"]
     if no_recommends:
         cmd.append("--no-install-recommends")
@@ -344,9 +468,8 @@ def install_packages(
     update_first: bool = True,
 ) -> InstallReport:
     """
-    Install packages with up to max_tries attempts.
-    Each failure: diagnose + repair (RO logs / configure / -f / locks / clean) then retry.
-    Never lets a single OSError (e.g. RO /var/log/*.log) abort the whole loop.
+    Install with up to max_tries attempts.
+    Always bind-mounts a fresh /var/log/apt before apt runs (fixes ESTALE errno 116).
     """
     if package_manager() != "apt":
         return InstallReport(ok=False, message="Only apt is supported", packages=list(packages))
@@ -359,7 +482,7 @@ def install_packages(
     attempts: list[InstallAttempt] = []
 
     repair_cycle = [
-        "fix_readonly_logs",
+        "fix_stale_apt_logs",
         "dpkg_configure",
         "apt_fix_broken",
         "clear_stale_locks",
@@ -373,8 +496,12 @@ def install_packages(
     except OSError as exc:
         report.diagnosis = [f"diagnose_error: {exc}"]
 
-    # Always redirect logs before first apt touch
-    attempts.append(repair_step("fix_readonly_logs"))
+    # Mandatory before any apt/dpkg touch
+    try:
+        att0 = repair_var_log_apt()
+    except OSError as exc:
+        att0 = InstallAttempt(0, "fix_stale_apt_logs", False, f"OSError: {exc}")
+    attempts.append(att0)
 
     if update_first:
         att = repair_step("apt_update")
@@ -394,9 +521,7 @@ def install_packages(
         return report
 
     try_n = 0
-    one_by_one = len(pending) > 1 and any(
-        p.startswith("libreoffice") for p in pending
-    )
+    one_by_one = len(pending) > 1 and any(p.startswith("libreoffice") for p in pending)
 
     while try_n < max_tries and pending:
         try_n += 1
@@ -420,19 +545,19 @@ def install_packages(
                     pending.remove(p)
             continue
 
-        # Failed — diagnose + repair
         try:
             report.diagnosis = diagnose()
         except OSError as exc:
             report.diagnosis.append(f"diagnose_error: {exc}")
 
-        if _looks_readonly(detail) or any("READ_ONLY_LOG" in d for d in report.diagnosis):
-            att = repair_step("fix_readonly_logs")
+        if _looks_stale_or_bad_log(detail) or any(
+            "STALE_OR_BAD_LOG" in d for d in report.diagnosis
+        ):
+            att = repair_var_log_apt()
             att.n = try_n
             attempts.append(att)
 
-        low_space = any("LOW_SPACE" in d for d in report.diagnosis)
-        if low_space:
+        if any("LOW_SPACE" in d for d in report.diagnosis):
             att = repair_step("apt_clean")
             att.n = try_n
             attempts.append(att)
@@ -456,7 +581,7 @@ def install_packages(
         if (
             "dpkg returned an error code (2)" in detail
             or "error code (2)" in detail
-            or _looks_readonly(detail)
+            or _looks_stale_or_bad_log(detail)
         ):
             att = repair_step("dpkg_configure")
             att.n = try_n
@@ -484,9 +609,11 @@ def install_packages(
     diag = "; ".join(report.diagnosis[:8]) if report.diagnosis else ""
     last = ""
     for a in reversed(attempts):
-        if a.detail and not a.ok:
-            last = a.detail
-            break
+        if a.detail and (not a.ok or "stale" in a.detail.lower() or "OSError" in a.detail):
+            if not a.ok or not last:
+                last = a.detail
+            if not a.ok:
+                break
     report.ok = False
     report.message = (
         f"Install incomplete after {try_n} tries. "
