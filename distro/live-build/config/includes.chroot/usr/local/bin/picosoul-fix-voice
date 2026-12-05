@@ -1,0 +1,24 @@
+#!/bin/sh
+# Install voice libs into persistence (works without a new payload).
+set -e
+STATE="${PICOSOUL_STATE_DIR:-/var/lib/picosoul}"
+VENDOR="$STATE/vendor"
+mkdir -p "$VENDOR" "$STATE/models"
+
+echo "PicoSoul: installing voice dependencies…"
+if command -v apt-get >/dev/null 2>&1; then
+  sudo -n apt-get install -y libportaudio2 python3-pip 2>/dev/null \
+    || sudo apt-get install -y libportaudio2 python3-pip
+fi
+
+python3 -m pip install --upgrade --target "$VENDOR" vosk sounddevice
+export PYTHONPATH="$VENDOR${PYTHONPATH:+:$PYTHONPATH}"
+python3 - <<'PY'
+import sounddevice, vosk
+print("OK: vosk", getattr(vosk, "__version__", "?"), "+ sounddevice importable")
+print("Devices:", len(sounddevice.query_devices()))
+PY
+
+echo ""
+echo "Restart the agent, then type: start audio"
+echo "Vendor dir: $VENDOR"
