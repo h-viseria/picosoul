@@ -25,18 +25,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     from osagent.settings.core import open_settings_ui
-    from osagent.settings.http_server import serve_forever
+    from osagent.settings.http_server import ensure_server, serve_blocking
 
+    # Desktop / CLI: one server, keep process alive
     if args.serve_only:
-        if not args.no_browser:
-            open_settings_ui(port=args.port, open_browser=True)
-        serve_forever(port=args.port)
+        serve_blocking(port=args.port, open_browser=not args.no_browser)
         return 0
 
-    info = open_settings_ui(port=args.port, open_browser=not args.no_browser)
-    print(info.get("message") or info)
-    # Keep process alive briefly so threaded server stays up when launched from desktop
-    serve_forever(port=args.port)
+    # Default: same as serve-only (do not double-bind via open_settings_ui + serve)
+    url = ensure_server(port=args.port)
+    print(f"PicoSoul Settings → {url}")
+    serve_blocking(port=args.port, open_browser=not args.no_browser)
     return 0
 
 
