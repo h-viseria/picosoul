@@ -136,13 +136,22 @@ def build_tools() -> list[Tool]:
         ),
         Tool(
             id="linux.packages.install",
-            description="Install package(s) via apt-get install (needs network + privileges).",
+            description=(
+                "Install package(s) via apt with diagnose→repair→retry (default 10 tries). "
+                "Aliases: libreoffice/office → writer+calc+impress. Needs network + privileges. "
+                "Use this for install failures / dpkg errors — do not give up after one fail."
+            ),
             parameters={
                 "type": "object",
                 "properties": {
                     "packages": {
                         "type": "string",
-                        "description": "Space-separated package names",
+                        "description": "Space-separated package names (e.g. libreoffice)",
+                    },
+                    "max_tries": {
+                        "type": "integer",
+                        "description": "Max install attempts with repair between (1–10, default 10)",
+                        "default": 10,
                     },
                 },
                 "required": ["packages"],
@@ -751,15 +760,16 @@ def _pkg_install(args: dict) -> ToolResult:
         return pkgs
     if package_manager() != "apt":
         return ToolResult(ok=False, message="Only apt is supported in this build")
-    cmd = [*_apt_prefix(), "apt-get", "install", "-y", "--", *pkgs]
-    code, out, err = run_cmd(cmd, timeout=600, env={"DEBIAN_FRONTEND": "noninteractive"})
-    return result_from_cmd(
-        code,
-        out[-3000:],
-        err[-2000:],
-        ok_message=f"Installed: {', '.join(pkgs)}",
-        data={"packages": pkgs},
-    )
+    from osagent.apt_retry import install_packages, report_to_dict
+
+    try:
+        max_tries = int(args.get("max_tries") or 10)
+    except (TypeError, ValueError):
+        max_tries = 10
+    max_tries = max(1, min(10, max_tries))
+    report = install_packages(pkgs, max_tries=max_tries, no_recommends=True)
+    data = report_to_dict(report)
+    return ToolResult(ok=report.ok, message=report.message, data=data)
 
 
 def _pkg_remove(args: dict) -> ToolResult:
