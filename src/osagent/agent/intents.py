@@ -836,17 +836,72 @@ def _match_linux_sysadmin(lower: str, *, raw: str = "") -> IntentMatch | None:
     if re.search(r"\b(list\s+installed\s+packages|installed\s+packages)\b", lower):
         return IntentMatch("linux.packages.list_installed", {"limit": 40}, "list packages")
 
-    # apt install
+    # fix / repair failed install (libreoffice, dpkg) → hardened apt install
     m = re.search(
-        r"\b(?:apt(?:-get)?\s+)?install\s+(?:the\s+)?(?:package\s+)?(?P<p>[a-z0-9][a-z0-9.+_-]*(?:\s+[a-z0-9][a-z0-9.+_-]*)*)\b",
+        r"\b(?:fix|repair|retry|debug)\b.*\b(?:install(?:ing|ation)?|dpkg|apt)\b.*\b(?P<p>libreoffice|office|writer|calc|impress)\b",
+        lower,
+    )
+    if not m:
+        m = re.search(
+            r"\b(?:fix|repair|retry)\b.*\b(?P<p>libreoffice|office)\b",
+            lower,
+        )
+    if m:
+        pkg = m.group("p").strip()
+        if pkg in {"office", "writer", "calc", "impress"}:
+            pkg = "libreoffice" if pkg == "office" else f"libreoffice-{pkg}"
+        return IntentMatch(
+            "linux.packages.install",
+            {"packages": pkg, "max_tries": 10},
+            f"install {pkg} (retry)",
+        )
+
+    # apt install (stop before "is failing", "please", etc.)
+    m = re.search(
+        r"\b(?:apt(?:-get)?\s+)?install\s+(?:the\s+)?(?:package\s+)?"
+        r"(?P<p>[a-z0-9][a-z0-9.+_-]*(?:\s+[a-z0-9][a-z0-9.+_-]*)*)",
         lower,
     )
     if m and re.search(r"\b(install|apt)\b", lower):
-        return IntentMatch(
-            "linux.packages.install",
-            {"packages": m.group("p").strip()},
-            f"install {m.group('p').strip()}",
-        )
+        raw = m.group("p").strip()
+        stop = {
+            "is",
+            "are",
+            "was",
+            "please",
+            "now",
+            "again",
+            "for",
+            "me",
+            "it",
+            "this",
+            "that",
+            "with",
+            "from",
+            "and",
+            "or",
+            "on",
+            "to",
+            "the",
+            "a",
+            "an",
+            "failing",
+            "failed",
+            "error",
+            "broken",
+        }
+        parts: list[str] = []
+        for tok in raw.split():
+            if tok in stop:
+                break
+            parts.append(tok)
+        pkgs = " ".join(parts).strip()
+        if pkgs:
+            return IntentMatch(
+                "linux.packages.install",
+                {"packages": pkgs, "max_tries": 10},
+                f"install {pkgs}",
+            )
 
     # service status / start / stop / restart
     m = re.search(
