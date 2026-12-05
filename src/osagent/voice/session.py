@@ -146,16 +146,18 @@ class VoiceSession:
             self._running = False
 
     def _listen_loop(self) -> None:
+        from osagent.voice.deps import ensure_voice_libs
+
+        ensure_voice_libs(progress=print)
         try:
             import sounddevice as sd  # type: ignore
             from vosk import KaldiRecognizer, Model  # type: ignore
         except ImportError as exc:
             raise RuntimeError(
-                "Voice libraries missing (vosk / sounddevice).\n"
-                "  On PicoSoul: rebuild/update the agent payload "
-                "(requirements-payload includes them), then:\n"
-                "    sudo apt-get install -y libportaudio2\n"
-                "  Dev: pip install -r requirements-voice.txt\n"
+                "Voice libraries still missing after install attempt.\n"
+                "  sudo apt-get install -y libportaudio2 python3-pip\n"
+                "  python3 -m pip install --target /var/lib/picosoul/vendor "
+                "vosk sounddevice\n"
                 f"  Detail: {exc}"
             ) from exc
         # PortAudio missing → sounddevice imports but open() fails with cryptic OSError
