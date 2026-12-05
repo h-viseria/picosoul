@@ -16,13 +16,31 @@ Type or say: `start audio` / `stop audio`
 
 First start may download the small English model (~40 MB) into the state dir.
 
-## If libs are missing
+## After a full rebuild
 
-Rebuild/update the **payload** after pulling these changes. On a running stick without a new payload yet:
+If you rebuilt **both** ISO and payload with current `requirements-payload.txt`:
+
+- **No** persistence pip step is required for vosk/sounddevice (they’re in payload `vendor/`).
+- You still need ISO package **`libportaudio2`** (mic backend).
+
+Check on the stick:
 
 ```bash
-sudo apt-get install -y libportaudio2
-pip3 install --target /var/lib/picosoul/vendor vosk sounddevice
-# then ensure PYTHONPATH includes that dir (picosoul-agent already prefers payload vendor;
-# for a quick test: export PYTHONPATH=/var/lib/picosoul/vendor:$PYTHONPATH)
+python3 -c "import sys; sys.path.insert(0,'/run/picosoul/payload/opt/picosoul/vendor'); import vosk, sounddevice; print('OK', vosk.__version__)"
+dpkg -l libportaudio2 | grep ^ii || sudo apt-get install -y libportaudio2
 ```
+
+Then: `start audio`
+
+## If libs are still missing (old payload)
+
+`start audio` auto-installs into `/var/lib/picosoul/vendor` (needs network + pip).
+
+```bash
+picosoul-fix-voice
+# or:
+sudo apt-get install -y libportaudio2 python3-pip
+python3 -m pip install --target /var/lib/picosoul/vendor vosk sounddevice
+```
+
+Restart the agent → `start audio`.
