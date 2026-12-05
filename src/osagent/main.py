@@ -268,8 +268,9 @@ def main(argv: list[str] | None = None) -> int:
 
         print(
             "Type a command (or 'quit'). "
-            "Voice: 'start audio' / 'stop audio' (needs requirements-voice.txt)."
-        )
+            "Voice: 'start audio' / 'stop audio' "
+            "(payload: vosk+sounddevice; apt: libportaudio2)."
+            )
         agent_lock = threading.Lock()
         voice: VoiceSession | None = None
         if cfg.voice.enabled:
