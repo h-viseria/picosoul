@@ -1253,16 +1253,19 @@ def _apt_install(packages: tuple[str, ...]) -> bool:
         print("    lsblk ; sudo picosoul-make-persistence /dev/sdX")
         if not _ask_yn("  Continue apt install anyway (ephemeral)?"):
             return False
-    from osagent.apt_retry import install_packages
+    from osagent.agent.app_installer import install_app
 
-    print(f"  Installing (up to 10 tries with repair): {' '.join(packages)}")
-    report = install_packages(list(packages), max_tries=10, no_recommends=True)
-    print(f"  {report.message}")
-    if report.diagnosis and not report.ok:
-        for note in report.diagnosis[:5]:
-            print(f"  · {note}")
-    if not report.ok:
-        blob = report.message.lower()
+    print(f"  Installing (with debug_loop on failure): {' '.join(packages)}")
+    result = install_app(
+        list(packages),
+        max_tries=3,
+        max_debug_steps=10,
+        update_first=True,
+        on_progress=lambda m: print(f"  {m}", flush=True),
+    )
+    print(f"  {result.message}")
+    if not result.ok:
+        blob = (result.message or "").lower()
         if "resolving" in blob or "network" in blob:
             _hint_connect_network()
         return False
