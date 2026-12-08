@@ -40,7 +40,8 @@ jobs:
             isolinux syslinux-common rsync dpkg-dev \
             apt-utils wget ca-certificates cpio gzip tar \
             debian-archive-keyring python3 python3-venv python3-pip \
-            software-properties-common
+            software-properties-common \
+            libportaudio2
           # Bookworm ABI for payload vendor (vosk has no wheels on Ubuntu's python3.14)
           if ! command -v python3.11 >/dev/null 2>&1; then
             sudo add-apt-repository -y ppa:deadsnakes/ppa
@@ -49,6 +50,8 @@ jobs:
               python3.11 python3.11-venv python3.11-dev
           fi
           python3.11 --version
+          # Optional: allows full sounddevice import during payload smoke
+          ldconfig -p | grep -i portaudio || true
           # debootstrap expects .gpg; some hosts only ship .pgp — normalize
           if [[ ! -f /usr/share/keyrings/debian-archive-keyring.gpg ]]; then
             if [[ -f /usr/share/keyrings/debian-archive-keyring.pgp ]]; then
