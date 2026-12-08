@@ -53,10 +53,18 @@ if [[ ! -d "$STAGE/src/osagent" ]]; then
   exit 1
 fi
 
-# Prefer checked-in requirements-payload.txt; else embed full defaults
-# (must include vosk/sounddevice — CI often lacked the file and fell back to httpx-only)
-REQ="$ROOT/requirements-payload.txt"
-if [[ -f "$REQ" ]]; then
+# Prefer checked-in requirements; CI has often omitted root requirements-payload.txt
+REQ=""
+for cand in \
+  "$ROOT/requirements-payload.txt" \
+  "$ROOT/scripts/distro/requirements-payload.txt"
+do
+  if [[ -f "$cand" ]]; then
+    REQ="$cand"
+    break
+  fi
+done
+if [[ -n "$REQ" ]]; then
   cp "$REQ" "$STAGE/requirements.txt"
   log "requirements: $REQ"
 else
@@ -71,8 +79,13 @@ else
     >"$STAGE/requirements.txt"
 fi
 cat "$STAGE/requirements.txt"
-if ! grep -qiE '^[[:space:]]*vosk([=<>!]|$)' "$STAGE/requirements.txt"; then
+# NOTE: do not use [= inside grep char class — POSIX treats [= as equivalence class
+if ! grep -qiE '^[[:space:]]*vosk([><=!]|[[:space:]]|$)' "$STAGE/requirements.txt"; then
   log "ERROR: requirements must list vosk (voice / start audio)"
+  exit 1
+fi
+if ! grep -qiE '^[[:space:]]*sounddevice([><=!]|[[:space:]]|$)' "$STAGE/requirements.txt"; then
+  log "ERROR: requirements must list sounddevice (voice / start audio)"
   exit 1
 fi
 
@@ -150,7 +163,6 @@ export PYTHONPATH="$STAGE/vendor:$STAGE/src"
 # (ISO ships it; CI may not). Verify packages are present without requiring PA.
 "$BUILD_VENV/bin/python" - <<'PY'
 import importlib.util
-import ctypes.util
 
 missing = [n for n in ("vosk", "sounddevice") if importlib.util.find_spec(n) is None]
 if missing:
@@ -158,20 +170,19 @@ if missing:
 
 import vosk
 
-# sounddevice raises OSError at import if PortAudio .so is missing.
-# Live ISO ships libportaudio2; CI may or may not — both are OK if packaged.
-pa_ok = bool(ctypes.util.find_library("portaudio"))
-if pa_ok:
+# sounddevice may raise OSError if PortAudio is missing/broken on the build host.
+# Packaging check is enough here; live ISO ships libportaudio2.
+sd = importlib.util.find_spec("sounddevice")
+try:
     import sounddevice  # noqa: F401
-    print("voice OK", getattr(vosk, "__version__", "?"), "+ sounddevice")
-else:
-    sd = importlib.util.find_spec("sounddevice")
+    print("voice OK", getattr(vosk, "__version__", "?"), "+ sounddevice imported")
+except OSError as exc:
     print(
         "voice OK",
         getattr(vosk, "__version__", "?"),
         "+ sounddevice at",
         getattr(sd, "origin", "?"),
-        "(PortAudio absent on build host — OK)",
+        f"(import deferred: {exc})",
     )
 PY
 unset PYTHONPATH
