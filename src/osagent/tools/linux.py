@@ -137,9 +137,8 @@ def build_tools() -> list[Tool]:
         Tool(
             id="linux.packages.install",
             description=(
-                "Install package(s) via apt with diagnose→repair→retry (default 10 tries). "
-                "Aliases: libreoffice/office → writer+calc+impress. Needs network + privileges. "
-                "Use this for install failures / dpkg errors — do not give up after one fail."
+                "Install app/package(s). On failure runs debug_loop "
+                "(space/logs/dpkg/locks) then retries. Aliases: libreoffice/office."
             ),
             parameters={
                 "type": "object",
@@ -150,7 +149,7 @@ def build_tools() -> list[Tool]:
                     },
                     "max_tries": {
                         "type": "integer",
-                        "description": "Max install attempts with repair between (1–10, default 10)",
+                        "description": "Install + debug budget (1–10, default 10)",
                         "default": 10,
                     },
                     "update_first": {
@@ -167,10 +166,20 @@ def build_tools() -> list[Tool]:
         ),
         Tool(
             id="linux.packages.remove",
-            description="Remove package(s) via apt-get remove (not purge).",
+            description=(
+                "Uninstall package(s) via apt remove. On failure runs debug_loop "
+                "then retries. Optional purge=true."
+            ),
             parameters={
                 "type": "object",
-                "properties": {"packages": {"type": "string"}},
+                "properties": {
+                    "packages": {"type": "string"},
+                    "purge": {
+                        "type": "boolean",
+                        "description": "apt purge instead of remove",
+                        "default": False,
+                    },
+                },
                 "required": ["packages"],
             },
             confirm=ConfirmLevel.DESTRUCTIVE,
@@ -765,7 +774,7 @@ def _pkg_install(args: dict) -> ToolResult:
         return pkgs
     if package_manager() != "apt":
         return ToolResult(ok=False, message="Only apt is supported in this build")
-    from osagent.apt_retry import install_packages, report_to_dict
+    from osagent.agent.app_installer import install_app
 
     try:
         max_tries = int(args.get("max_tries") or 10)
@@ -775,36 +784,30 @@ def _pkg_install(args: dict) -> ToolResult:
     update_first = args.get("update_first")
     if update_first is None:
         update_first = True
-    try:
-        report = install_packages(
-            pkgs,
-            max_tries=max_tries,
-            no_recommends=True,
-            update_first=bool(update_first),
-        )
-    except OSError as exc:
-        # Never let RO log crashes escape — surface as a failed attempt
-        return ToolResult(
-            ok=False,
-            message=f"OSError during apt install: {exc}",
-            data={"packages": pkgs, "attempts": [], "diagnosis": [str(exc)]},
-        )
-    data = report_to_dict(report)
-    return ToolResult(ok=report.ok, message=report.message, data=data)
+    # First apt_retry burst, then debug_loop owns remaining repair budget
+    first = max(1, min(3, max_tries))
+    debug_steps = max(3, min(10, max_tries))
+    return install_app(
+        pkgs,
+        max_tries=first,
+        max_debug_steps=debug_steps,
+        update_first=bool(update_first),
+        on_progress=lambda m: print(f"  {m}", flush=True),
+    )
 
 
 def _pkg_remove(args: dict) -> ToolResult:
     pkgs = _split_packages(str(args.get("packages") or ""))
     if isinstance(pkgs, ToolResult):
         return pkgs
-    cmd = [*_apt_prefix(), "apt-get", "remove", "-y", "--", *pkgs]
-    code, out, err = run_cmd(cmd, timeout=600, env={"DEBIAN_FRONTEND": "noninteractive"})
-    return result_from_cmd(
-        code,
-        out[-3000:],
-        err[-2000:],
-        ok_message=f"Removed: {', '.join(pkgs)}",
-        data={"packages": pkgs},
+    from osagent.agent.app_installer import uninstall_app
+
+    purge = bool(args.get("purge"))
+    return uninstall_app(
+        pkgs,
+        max_debug_steps=10,
+        purge=purge,
+        on_progress=lambda m: print(f"  {m}", flush=True),
     )
 
 
