@@ -161,29 +161,19 @@ export PYTHONPATH="$STAGE/vendor:$STAGE/src"
 "$BUILD_VENV/bin/python" -c "import httpx, osagent; print('smoke OK', httpx.__version__)"
 # Voice: vosk imports cleanly; sounddevice needs libportaudio2 at import time
 # (ISO ships it; CI may not). Verify packages are present without requiring PA.
+# Do NOT import sounddevice here: it initializes PortAudio and fails in CI
+# (no PulseAudio). Packaging presence + vosk import is enough for the payload.
 "$BUILD_VENV/bin/python" - <<'PY'
 import importlib.util
 
-missing = [n for n in ("vosk", "sounddevice") if importlib.util.find_spec(n) is None]
-if missing:
-    raise SystemExit(f"missing modules on PYTHONPATH: {missing}")
+for name in ("vosk", "sounddevice"):
+    spec = importlib.util.find_spec(name)
+    if spec is None:
+        raise SystemExit(f"missing module on PYTHONPATH: {name}")
+    print(f"found {name}: {getattr(spec, 'origin', spec)}")
 
 import vosk
-
-# sounddevice may raise OSError if PortAudio is missing/broken on the build host.
-# Packaging check is enough here; live ISO ships libportaudio2.
-sd = importlib.util.find_spec("sounddevice")
-try:
-    import sounddevice  # noqa: F401
-    print("voice OK", getattr(vosk, "__version__", "?"), "+ sounddevice imported")
-except OSError as exc:
-    print(
-        "voice OK",
-        getattr(vosk, "__version__", "?"),
-        "+ sounddevice at",
-        getattr(sd, "origin", "?"),
-        f"(import deferred: {exc})",
-    )
+print("voice OK", getattr(vosk, "__version__", "?"), "+ sounddevice packaged")
 PY
 unset PYTHONPATH
 
