@@ -53,19 +53,28 @@ if [[ ! -d "$STAGE/src/osagent" ]]; then
   exit 1
 fi
 
-# Prefer checked-in requirements-payload.txt; else embed defaults (sync often omits new files)
+# Prefer checked-in requirements-payload.txt; else embed full defaults
+# (must include vosk/sounddevice — CI often lacked the file and fell back to httpx-only)
 REQ="$ROOT/requirements-payload.txt"
 if [[ -f "$REQ" ]]; then
   cp "$REQ" "$STAGE/requirements.txt"
   log "requirements: $REQ"
 else
-  log "WARN: requirements-payload.txt missing - using embedded httpx pin"
+  log "WARN: requirements-payload.txt missing — using embedded payload defaults (incl. voice)"
   printf '%s\n' \
+    '# Runtime deps baked into picosoul-payload.squashfs (Linux live).' \
     'httpx>=0.27.0' \
     'tomli>=2.0.1; python_version < "3.11"' \
+    '# Voice / "start audio" (needs ISO package libportaudio2 for PortAudio)' \
+    'vosk>=0.3.44' \
+    'sounddevice>=0.4.6' \
     >"$STAGE/requirements.txt"
 fi
 cat "$STAGE/requirements.txt"
+if ! grep -qiE '^[[:space:]]*vosk([=<>!]|$)' "$STAGE/requirements.txt"; then
+  log "ERROR: requirements must list vosk (voice / start audio)"
+  exit 1
+fi
 
 mkdir -p "$STAGE/config"
 printf '%s\n' \
@@ -97,9 +106,28 @@ BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '%s\n' "$VERSION" >"$STAGE/VERSION"
 printf 'vendor\n' >"$STAGE/LAYOUT"
 
+# Bookworm live uses python3.11 — build wheels for that ABI, not Ubuntu's latest (3.14).
+PY_BUILD=""
+for cand in python3.11 python3.12 python3; do
+  if command -v "$cand" >/dev/null 2>&1; then
+    ver="$("$cand" -c 'import sys; print("%d.%d"%sys.version_info[:2])')"
+    log "candidate $cand → $ver"
+    # Prefer 3.11 (Bookworm); accept 3.12; avoid 3.13+ for vosk wheels
+    case "$ver" in
+      3.11|3.12) PY_BUILD="$cand"; break ;;
+      3.10) PY_BUILD="$cand" ;; # fallback
+    esac
+  fi
+done
+if [[ -z "$PY_BUILD" ]]; then
+  PY_BUILD="python3"
+  log "WARN: no python3.11/3.12 found — using $PY_BUILD (vosk may lack wheels)"
+fi
+log "build python: $PY_BUILD ($("$PY_BUILD" -c 'import sys; print(sys.version.split()[0])'))"
+
 log "creating build venv for pip"
 BUILD_VENV="$WORK/.build-venv"
-python3 -m venv "$BUILD_VENV"
+"$PY_BUILD" -m venv "$BUILD_VENV"
 "$BUILD_VENV/bin/python" -m pip install --upgrade pip
 log "pip install --target vendor"
 "$BUILD_VENV/bin/python" -m pip install --target "$STAGE/vendor" -r "$STAGE/requirements.txt"
@@ -116,10 +144,16 @@ if [[ ! -d "$STAGE/vendor/httpx" ]] && [[ ! -f "$STAGE/vendor/httpx.py" ]]; then
 fi
 
 export PYTHONPATH="$STAGE/vendor:$STAGE/src"
-python3 -c "import httpx, osagent; print('smoke OK', httpx.__version__)"
+# Smoke with the same interpreter that built the wheels
+"$BUILD_VENV/bin/python" -c "import httpx, osagent; print('smoke OK', httpx.__version__)"
 # Voice libs must be in vendor so live ISO can "start audio" without pip
-python3 -c "import vosk, sounddevice; print('voice OK', getattr(vosk,'__version__','?'))" \
-  || { log "ERROR: vosk/sounddevice missing from vendor — check requirements-payload.txt"; exit 1; }
+"$BUILD_VENV/bin/python" -c "import vosk, sounddevice; print('voice OK', getattr(vosk,'__version__','?'))" \
+  || {
+    log "ERROR: vosk/sounddevice missing from vendor"
+    log "  Ensure requirements-payload.txt is committed, and CI has python3.11"
+    ls "$STAGE/vendor" | head -80 || true
+    exit 1
+  }
 unset PYTHONPATH
 
 mkdir -p "$STAGE/venv/bin"
@@ -131,7 +165,9 @@ printf '%s\n' \
   >"$STAGE/venv/bin/python"
 chmod +x "$STAGE/venv/bin/python"
 ln -sf python "$STAGE/venv/bin/python3"
-"$STAGE/venv/bin/python" -c "import httpx, osagent; print('shim OK', httpx.__version__)"
+# Shim uses Bookworm /usr/bin/python3 — only import pure/abi3 modules here
+"$STAGE/venv/bin/python" -c "import httpx, osagent; print('shim OK', httpx.__version__)" \
+  || log "WARN: shim smoke with system python3 failed (ok if host ≠ Bookworm)"
 
 MANIFEST="$OUT/picosoul-payload.manifest.json"
 printf '%s\n' \
