@@ -155,8 +155,9 @@ class VoiceSession:
         except ImportError as exc:
             raise RuntimeError(
                 "Voice libraries still missing after install attempt.\n"
-                "  sudo apt-get install -y libportaudio2 python3-pip\n"
-                "  python3 -m pip install --target /var/lib/picosoul/vendor "
+                "  Run:  picosoul-fix-voice\n"
+                "  Or: sudo apt-get install -y libportaudio2 python3-pip\n"
+                "       python3 -m pip install --target /var/lib/picosoul/vendor "
                 "vosk sounddevice\n"
                 f"  Detail: {exc}"
             ) from exc
