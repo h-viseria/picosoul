@@ -98,6 +98,7 @@ class FirstRunConfig:
     ask_office: bool = True
     ask_pdf: bool = True
     ask_media: bool = True
+    ask_photo: bool = True
     ask_defaults: bool = True
 
 
@@ -243,6 +244,7 @@ def load_config(explicit: Path | None = None) -> AppConfig:
         ask_office=bool(fr_raw.get("ask_office", default_fr.ask_office)),
         ask_pdf=bool(fr_raw.get("ask_pdf", default_fr.ask_pdf)),
         ask_media=bool(fr_raw.get("ask_media", default_fr.ask_media)),
+        ask_photo=bool(fr_raw.get("ask_photo", default_fr.ask_photo)),
         ask_defaults=bool(fr_raw.get("ask_defaults", default_fr.ask_defaults)),
     )
     return AppConfig(
