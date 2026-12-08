@@ -10,7 +10,6 @@ from osagent.agent.intents import looks_like_action_without_tool, match_intent
 from osagent.config import AppConfig
 from osagent.platform_info import HostOS
 from osagent.providers.base import ChatMessage, LLMProvider
-from osagent.tools.base import ToolResult
 from osagent.tools.registry import ToolRegistry
 
 # Models without reliable tool-calling can emit this line:
@@ -56,7 +55,8 @@ _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never wind
 - brightness / resolution / contrast → linux.display.* ONLY (not windows.display.*)
 - volume / mute → linux.volume.* ONLY (wpctl/pactl; not windows.volume.*)
 - apt search/list/install/remove/update/upgradable → linux.packages.*
-- install libreoffice/office / fix it / try again / still failing → linux.packages.install (agent loops diagnose→repair→retry up to 10×; redirects apt logs off RO /var/log)
+- install/uninstall packages → linux.packages.install|remove (app installer + debug_loop on failure)
+- fix it / try again / still failing → retry last failed install/uninstall with debug_loop
 - service status/start/stop/restart/list/failed → linux.service.*
 - processes / top / kill → linux.process.* / linux.processes.top
 - network interfaces / routes / ports / ping / dns / wifi / connectivity → linux.network.*
@@ -118,9 +118,10 @@ class Agent:
         ]
         # When set, a successful LLM tool call may be saved as a learned intent
         self._learn_utterance: str | None = None
-        # Last packages.install target so "fix it" / "it's failing" can re-run
+        # Last failed package op so "fix it" re-runs install or uninstall
         self._pending_install: str | None = None
         self._pending_install_error: str | None = None
+        self._pending_pkg_op: str = "install"  # install | remove
 
     def _resolve_platform_tool(self, tool_id: str) -> str | None:
         """Map windows.* ↔ linux.* when the peer tool exists on this host."""
@@ -167,46 +168,55 @@ class Agent:
             .replace("{routing_hints}", hints)
         )
 
-    def _retry_install_from_context(self, text: str) -> dict[str, Any] | None:
-        """If user is asking to fix/retry a failed install, return tool args."""
+    def _retry_package_from_context(self, text: str) -> tuple[str, dict[str, Any]] | None:
+        """If user asks to fix/retry a failed install/uninstall, return (tool_id, args)."""
         if self._host() != HostOS.LINUX:
-            return None
-        if not self.tools.get("linux.packages.install"):
             return None
         raw = (text or "").strip()
         if not raw:
             return None
         pending = (self._pending_install or "").strip()
-        # Explicit fix/retry with no package name → reuse pending (default libreoffice)
+        op = self._pending_pkg_op if self._pending_pkg_op in {"install", "remove"} else "install"
+        tool_id = (
+            "linux.packages.remove" if op == "remove" else "linux.packages.install"
+        )
+        if not self.tools.get(tool_id) and not self.tools.get("linux.packages.install"):
+            return None
+
+        def _pkgs_from_text() -> str:
+            m = re.search(r"\b(libreoffice(?:-\w+)?|office)\b", raw, re.I)
+            if m:
+                return m.group(1).lower()
+            return pending or "libreoffice"
+
         if _RETRY_INSTALL.match(raw):
             pkgs = pending or "libreoffice"
-            return {"packages": pkgs, "max_tries": 10}
-        # "it's failing" / readonly log / dpkg error — with or without pending
+            if op == "remove" and self.tools.get("linux.packages.remove"):
+                return "linux.packages.remove", {"packages": pkgs}
+            return "linux.packages.install", {"packages": pkgs, "max_tries": 10}
+
         if _FAILING_INSTALL.search(raw) and (
             pending
-            or re.search(r"\b(libreoffice|office|install|dpkg|apt|log)\b", raw, re.I)
+            or re.search(r"\b(libreoffice|office|install|uninstall|remove|dpkg|apt|log)\b", raw, re.I)
         ):
-            pkgs = pending or "libreoffice"
-            # Prefer package name if mentioned
-            m = re.search(
-                r"\b(libreoffice(?:-\w+)?|office)\b", raw, re.I
-            )
-            if m:
-                pkgs = m.group(1).lower()
-            return {"packages": pkgs, "max_tries": 10}
+            pkgs = _pkgs_from_text()
+            if op == "remove" and self.tools.get("linux.packages.remove"):
+                return "linux.packages.remove", {"packages": pkgs}
+            return "linux.packages.install", {"packages": pkgs, "max_tries": 10}
         return None
 
     def handle_user(self, text: str) -> str:
         self.messages.append(ChatMessage(role="user", content=text))
         self._learn_utterance = None
 
-        # 0) Agentic follow-up: "fix it" / "still failing" after a failed install
-        retry_args = self._retry_install_from_context(text)
-        if retry_args:
+        # 0) Follow-up: "fix it" / "still failing" after failed install/uninstall
+        retry = self._retry_package_from_context(text)
+        if retry:
+            tool_id, retry_args = retry
             return self._execute_tool(
-                "linux.packages.install",
+                tool_id,
                 retry_args,
-                assistant_note=f"TOOL linux.packages.install {json.dumps(retry_args)}",
+                assistant_note=f"TOOL {tool_id} {json.dumps(retry_args)}",
             )
 
         # 1) Reliable path for clear desktop commands (local models often skip tools)
@@ -354,8 +364,12 @@ class Agent:
             pass
         self._learn_utterance = None
 
-    def _note_install_outcome(self, args: dict[str, Any], tr: Any) -> None:
+    def _note_package_outcome(self, name: str, args: dict[str, Any], tr: Any) -> None:
         pkgs = str(args.get("packages") or "").strip()
+        if name == "linux.packages.remove":
+            self._pending_pkg_op = "remove"
+        elif name == "linux.packages.install":
+            self._pending_pkg_op = "install"
         if tr.ok:
             self._pending_install = None
             self._pending_install_error = None
@@ -364,131 +378,6 @@ class Agent:
             self._pending_install = pkgs
         self._pending_install_error = (tr.message or "")[:500]
 
-    @staticmethod
-    def _install_aborted_early(tr: Any) -> bool:
-        """True when install died before the diagnose/repair loop could run."""
-        msg = (tr.message or "").lower()
-        if msg.startswith("oserror") or "read-only file system" in msg:
-            return True
-        if "stale file handle" in msg or "errno 116" in msg or "estale" in msg:
-            return True
-        if "errno 30" in msg or "readonly" in msg.replace("-", ""):
-            return True
-        data = tr.data if isinstance(getattr(tr, "data", None), dict) else {}
-        attempts = data.get("attempts") if data else None
-        if isinstance(attempts, list) and len(attempts) <= 1:
-            return True
-        return False
-
-    def _execute_install_agentic(
-        self,
-        args: dict[str, Any],
-        *,
-        assistant_note: str | None = None,
-    ) -> Any:
-        """
-        Agentic install: repair broken /var/log/apt (ESTALE) first, then one
-        apt_retry pass with up to 10 diagnose→repair→install tries.
-        If that still fails with a log/ESTALE error, re-bind logs and retry
-        one more full pass (2×10 max) — so “fix it” is not the same noop.
-        """
-        name = "linux.packages.install"
-        try:
-            max_tries = max(1, min(10, int(args.get("max_tries") or 10)))
-        except (TypeError, ValueError):
-            max_tries = 10
-
-        confirm = self.cfg.agent.confirm_destructive
-
-        # Pre-flight: always rebuild /var/log/apt bind before apt
-        try:
-            from osagent.apt_retry import repair_var_log_apt
-
-            pre = repair_var_log_apt()
-            self.messages.append(
-                ChatMessage(
-                    role="assistant",
-                    content=f"Pre-repair apt logs: {pre.detail[:240]}",
-                )
-            )
-        except Exception as exc:  # noqa: BLE001
-            self.messages.append(
-                ChatMessage(
-                    role="assistant",
-                    content=f"Pre-repair apt logs failed: {exc}",
-                )
-            )
-
-        last_tr = None
-        for pass_n in range(1, 3):  # at most 2 full passes
-            call_args = dict(args)
-            call_args["max_tries"] = max_tries
-            call_args["update_first"] = True
-            last_tr = self.tools.run(
-                name,
-                call_args,
-                confirm_destructive=confirm if pass_n == 1 else False,
-            )
-            self._note_install_outcome(call_args, last_tr)
-            if last_tr.ok:
-                if pass_n > 1:
-                    last_tr = ToolResult(
-                        ok=True,
-                        message=(
-                            f"Installed on repair pass {pass_n}. "
-                            + (last_tr.message or "")
-                        ),
-                        data=dict(last_tr.data or {}, agent_passes=pass_n),
-                    )
-                break
-
-            msg = (last_tr.message or "").lower()
-            log_stuck = any(
-                s in msg
-                for s in (
-                    "stale file handle",
-                    "errno 116",
-                    "term.log",
-                    "/var/log/apt",
-                    "errno 30",
-                    "read-only",
-                )
-            )
-            if pass_n >= 2 or not log_stuck:
-                data = dict(last_tr.data or {})
-                data["agent_passes"] = pass_n
-                hint = ""
-                if log_stuck:
-                    hint = (
-                        " Apt log path still broken after bind-mount — "
-                        "try: sudo mount -t tmpfs -o size=32M picosoul-aptlog /var/log/apt"
-                    )
-                last_tr = ToolResult(
-                    ok=False,
-                    message=(last_tr.message or "") + hint,
-                    data=data,
-                )
-                break
-
-            self.messages.append(
-                ChatMessage(
-                    role="assistant",
-                    content=(
-                        f"Pass {pass_n} hit broken apt logs — "
-                        "re-binding /var/log/apt and retrying full install…"
-                    ),
-                )
-            )
-            try:
-                from osagent.apt_retry import repair_var_log_apt
-
-                repair_var_log_apt()
-            except Exception:
-                pass
-
-        assert last_tr is not None
-        return last_tr
-
     def _execute_tool(
         self,
         name: str,
@@ -496,14 +385,28 @@ class Agent:
         *,
         assistant_note: str | None = None,
     ) -> str:
-        if name == "linux.packages.install":
-            tr = self._execute_install_agentic(args, assistant_note=assistant_note)
-        else:
-            tr = self.tools.run(
-                name,
-                args,
-                confirm_destructive=self.cfg.agent.confirm_destructive,
-            )
+        tr = self.tools.run(
+            name,
+            args,
+            confirm_destructive=self.cfg.agent.confirm_destructive,
+        )
+        if name in {"linux.packages.install", "linux.packages.remove"}:
+            self._note_package_outcome(name, args, tr)
+            # Stream debug progress into transcript when present
+            dbg = (tr.data or {}).get("debug") if isinstance(tr.data, dict) else None
+            if isinstance(dbg, dict):
+                for step in (dbg.get("steps") or [])[:12]:
+                    if not isinstance(step, dict):
+                        continue
+                    self.messages.append(
+                        ChatMessage(
+                            role="assistant",
+                            content=(
+                                f"debug[{step.get('n')}] {step.get('action')}: "
+                                f"{str(step.get('detail') or '')[:180]}"
+                            ),
+                        )
+                    )
         self._maybe_learn(name, args, ok=bool(tr.ok))
         note = assistant_note or f"TOOL {name} {json.dumps(args)}"
         self.messages.append(ChatMessage(role="assistant", content=note))
@@ -511,11 +414,15 @@ class Agent:
         # Fast path (default): action already finished — don't wait on another LLM call
         if not getattr(self.cfg.agent, "narrate_tools", False):
             reply = self._user_facing_tool_reply(name, tr)
-            if name == "linux.packages.install" and not tr.ok and self._pending_install:
+            if (
+                name in {"linux.packages.install", "linux.packages.remove"}
+                and not tr.ok
+                and self._pending_install
+            ):
                 reply = (
                     (reply or "").rstrip()
-                    + "\nSay “fix it” to re-bind /var/log/apt and retry "
-                    f"({self._pending_install})."
+                    + "\nSay “fix it” to run debug_loop again "
+                    f"({self._pending_pkg_op} {self._pending_install})."
                 )
             self.messages.append(ChatMessage(role="assistant", content=reply))
             return reply
@@ -563,26 +470,27 @@ class Agent:
             except json.JSONDecodeError:
                 args = {}
             resolved = self._resolve_platform_tool(name) or name
-            if resolved == "linux.packages.install":
-                tr = self._execute_install_agentic(args)
-            else:
-                tr = self.tools.run(
-                    resolved,
-                    args,
-                    confirm_destructive=self.cfg.agent.confirm_destructive,
-                )
+            tr = self.tools.run(
+                resolved,
+                args,
+                confirm_destructive=self.cfg.agent.confirm_destructive,
+            )
+            if resolved in {"linux.packages.install", "linux.packages.remove"}:
+                self._note_package_outcome(resolved, args, tr)
             if tr.ok:
                 any_ok = True
-                # Learn from first successful tool in the batch
                 if self._learn_utterance:
                     self._maybe_learn(resolved, args, ok=True)
             else:
                 last_fail = tr.message
-                if resolved == "linux.packages.install" and self._pending_install:
+                if (
+                    resolved in {"linux.packages.install", "linux.packages.remove"}
+                    and self._pending_install
+                ):
                     last_fail = (
                         (last_fail or "").rstrip()
-                        + "\nSay “fix it” or “try again” and I’ll keep diagnosing "
-                        f"and retrying ({self._pending_install})."
+                        + "\nSay “fix it” to run debug_loop again "
+                        f"({self._pending_pkg_op} {self._pending_install})."
                     )
             summary_bits.append(self._user_facing_tool_reply(resolved, tr))
             line = f"{resolved}: {tr.message}"
