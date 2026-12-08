@@ -1,0 +1,3 @@
+#!/bin/sh
+# Interactive uninstall for first-run apps (no LLM / no chat).
+exec picosoul-agent --remove-apps "$@"
