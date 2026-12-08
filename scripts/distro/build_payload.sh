@@ -117,6 +117,9 @@ fi
 
 export PYTHONPATH="$STAGE/vendor:$STAGE/src"
 python3 -c "import httpx, osagent; print('smoke OK', httpx.__version__)"
+# Voice libs must be in vendor so live ISO can "start audio" without pip
+python3 -c "import vosk, sounddevice; print('voice OK', getattr(vosk,'__version__','?'))" \
+  || { log "ERROR: vosk/sounddevice missing from vendor — check requirements-payload.txt"; exit 1; }
 unset PYTHONPATH
 
 mkdir -p "$STAGE/venv/bin"
