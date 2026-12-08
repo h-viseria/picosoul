@@ -1,0 +1,7 @@
+# Runtime deps baked into picosoul-payload.squashfs (Linux live).
+# Kept next to build_payload.sh so CI always has it even if root copy is missing.
+httpx>=0.27.0
+tomli>=2.0.1; python_version < "3.11"
+# Voice / "start audio" (needs ISO package libportaudio2 for PortAudio)
+vosk>=0.3.44
+sounddevice>=0.4.6
