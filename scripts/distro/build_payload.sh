@@ -146,14 +146,34 @@ fi
 export PYTHONPATH="$STAGE/vendor:$STAGE/src"
 # Smoke with the same interpreter that built the wheels
 "$BUILD_VENV/bin/python" -c "import httpx, osagent; print('smoke OK', httpx.__version__)"
-# Voice libs must be in vendor so live ISO can "start audio" without pip
-"$BUILD_VENV/bin/python" -c "import vosk, sounddevice; print('voice OK', getattr(vosk,'__version__','?'))" \
-  || {
-    log "ERROR: vosk/sounddevice missing from vendor"
-    log "  Ensure requirements-payload.txt is committed, and CI has python3.11"
-    ls "$STAGE/vendor" | head -80 || true
-    exit 1
-  }
+# Voice: vosk imports cleanly; sounddevice needs libportaudio2 at import time
+# (ISO ships it; CI may not). Verify packages are present without requiring PA.
+"$BUILD_VENV/bin/python" - <<'PY'
+import importlib.util
+import ctypes.util
+
+missing = [n for n in ("vosk", "sounddevice") if importlib.util.find_spec(n) is None]
+if missing:
+    raise SystemExit(f"missing modules on PYTHONPATH: {missing}")
+
+import vosk
+
+# sounddevice raises OSError at import if PortAudio .so is missing.
+# Live ISO ships libportaudio2; CI may or may not — both are OK if packaged.
+pa_ok = bool(ctypes.util.find_library("portaudio"))
+if pa_ok:
+    import sounddevice  # noqa: F401
+    print("voice OK", getattr(vosk, "__version__", "?"), "+ sounddevice")
+else:
+    sd = importlib.util.find_spec("sounddevice")
+    print(
+        "voice OK",
+        getattr(vosk, "__version__", "?"),
+        "+ sounddevice at",
+        getattr(sd, "origin", "?"),
+        "(PortAudio absent on build host — OK)",
+    )
+PY
 unset PYTHONPATH
 
 mkdir -p "$STAGE/venv/bin"
