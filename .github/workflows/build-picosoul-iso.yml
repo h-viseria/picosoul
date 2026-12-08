@@ -107,10 +107,7 @@ jobs:
           set -euo pipefail
           chmod +x scripts/distro/build_payload.sh
           bash -n scripts/distro/build_payload.sh
-          ls -la requirements-payload.txt requirements.txt || true
-          if [[ ! -f requirements-payload.txt ]]; then
-            echo "WARN: requirements-payload.txt not in checkout — build_payload.sh embeds defaults"
-          fi
+          ls -la requirements-payload.txt scripts/distro/requirements-payload.txt requirements.txt || true
           command -v python3.11
           ./scripts/distro/build_payload.sh
           SIZE=$(wc -c < out/iso/picosoul-payload.squashfs)
