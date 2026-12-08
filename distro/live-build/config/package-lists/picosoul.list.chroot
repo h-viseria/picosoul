@@ -73,6 +73,8 @@ pavucontrol
 pulseaudio-utils
 # PortAudio for agent mic capture (Python sounddevice / "start audio")
 libportaudio2
+# pip for voice fallback when payload vendor lacks vosk (picosoul-fix-voice)
+python3-pip
 # Backlight control (sysfs often needs root; brightnessctl + udev helps)
 brightnessctl
 # optional BT headsets
