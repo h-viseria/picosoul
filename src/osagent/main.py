@@ -46,12 +46,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--first-run",
         action="store_true",
-        help="Re-run first-run app setup prompts (browser/office/PDF)",
+        help="Re-run first-run app setup prompts (browser/office/PDF/VLC/photo)",
     )
     p.add_argument(
         "--skip-first-run",
         action="store_true",
         help="Skip first-run app setup prompts",
+    )
+    p.add_argument(
+        "--remove-apps",
+        action="store_true",
+        help="Interactive uninstall for Brave/LibreOffice/VLC/PDF/photo (no LLM)",
     )
     p.add_argument(
         "--setup-defaults",
@@ -102,6 +107,12 @@ def main(argv: list[str] | None = None) -> int:
         from osagent.defaults_apps import interactive_setup
 
         interactive_setup()
+        return 0
+
+    if args.remove_apps:
+        from osagent.first_run import run_uninstall_apps_setup
+
+        run_uninstall_apps_setup(host=host)
         return 0
 
     if args.sync_desktop_icons:
