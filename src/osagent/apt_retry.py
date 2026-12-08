@@ -66,6 +66,11 @@ def _apt_prefix() -> list[str]:
     return []
 
 
+def apt_prefix() -> list[str]:
+    """Public: sudo -n when needed."""
+    return _apt_prefix()
+
+
 def _env() -> dict[str, str]:
     env = {
         "DEBIAN_FRONTEND": "noninteractive",
@@ -76,6 +81,11 @@ def _env() -> dict[str, str]:
     if _APT_CONF.is_file():
         env["APT_CONFIG"] = str(_APT_CONF)
     return env
+
+
+def apt_env() -> dict[str, str]:
+    """Public noninteractive apt environment (includes APT_CONFIG when set)."""
+    return _env()
 
 
 def _run(argv: list[str], *, timeout: int = 600) -> tuple[int, str, str]:
@@ -177,6 +187,11 @@ def _apt_log_opts() -> list[str]:
         "-o",
         f"DPkg::Log={log_dir / 'dpkg.log'}",
     ]
+
+
+def apt_log_opts() -> list[str]:
+    """Public apt-get -o flags redirecting logs off broken /var/log/apt."""
+    return _apt_log_opts()
 
 
 def _dpkg_log_args() -> list[str]:
