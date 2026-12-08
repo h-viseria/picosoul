@@ -115,6 +115,15 @@ CATALOG: tuple[DesktopApp, ...] = (
         categories="Office;Viewer;",
     ),
     DesktopApp(
+        id="eog",
+        name="Image Viewer",
+        bins=("eog",),
+        system_desktops=("org.gnome.eog.desktop", "eog.desktop"),
+        exec_cmd="eog",
+        icon="eog",
+        categories="Graphics;Viewer;",
+    ),
+    DesktopApp(
         id="vlc",
         name="VLC media player",
         bins=("vlc",),
@@ -163,6 +172,21 @@ CATALOG: tuple[DesktopApp, ...] = (
         categories="Settings;System;",
         terminal=False,
         comment="Configure local or cloud LLM (Settings UI)",
+        always=True,
+    ),
+    DesktopApp(
+        id="remove-apps",
+        name="Remove apps",
+        bins=("picosoul-remove-apps", "picosoul-agent"),
+        system_desktops=(),
+        exec_cmd=(
+            "env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 "
+            "-T 'PicoSoul remove apps' -geometry 100x32+80+80 -e picosoul-remove-apps"
+        ),
+        icon="application-x-executable",
+        categories="Settings;System;",
+        terminal=False,
+        comment="Uninstall Brave / LibreOffice / VLC / PDF / photo (no AI)",
         always=True,
     ),
 )
@@ -231,14 +255,14 @@ def _app_available(app: DesktopApp) -> bool:
         if any(_bin_on_disk(b) for b in app.bins):
             return True
         # Helpers shipped on the ISO — still place the icon
-        return app.id in {"settings", "llm-setup", "defaults-setup"}
+        return app.id in {"settings", "llm-setup", "defaults-setup", "remove-apps"}
 
     # Prefer component .desktop (Writer vs Calc vs Impress)
     if app.system_desktops and _find_system_desktop(app.system_desktops) is not None:
         return True
 
     dedicated = {"lowriter", "localc", "loimpress", "wordcraft", "gridcraft", "deckcraft",
-                 "photocraft", "pdfcraft", "vlc", "evince", "firefox", "firefox-esr",
+                 "photocraft", "pdfcraft", "vlc", "evince", "eog", "firefox", "firefox-esr",
                  "brave-browser", "brave"}
     if any(_bin_on_disk(b) for b in app.bins if b in dedicated):
         return True
