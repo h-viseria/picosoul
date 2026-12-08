@@ -856,6 +856,50 @@ def _match_linux_sysadmin(lower: str, *, raw: str = "") -> IntentMatch | None:
             f"install {pkg} (retry)",
         )
 
+    # apt uninstall / remove
+    m = re.search(
+        r"\b(?:apt(?:-get)?\s+)?(?:uninstall|remove|purge)\s+(?:the\s+)?(?:package\s+)?"
+        r"(?P<p>[a-z0-9][a-z0-9.+_-]*(?:\s+[a-z0-9][a-z0-9.+_-]*)*)",
+        lower,
+    )
+    if m and re.search(r"\b(uninstall|remove|purge|apt)\b", lower):
+        raw = m.group("p").strip()
+        stop = {
+            "is",
+            "please",
+            "now",
+            "again",
+            "for",
+            "me",
+            "it",
+            "this",
+            "that",
+            "with",
+            "from",
+            "and",
+            "or",
+            "the",
+            "a",
+            "an",
+            "package",
+            "packages",
+            "failing",
+            "failed",
+        }
+        parts: list[str] = []
+        for tok in raw.split():
+            if tok in stop:
+                break
+            parts.append(tok)
+        pkgs = " ".join(parts).strip()
+        if pkgs and not re.search(r"\b(service|file|folder|directory)\b", lower):
+            purge = bool(re.search(r"\bpurge\b", lower))
+            return IntentMatch(
+                "linux.packages.remove",
+                {"packages": pkgs, "purge": purge},
+                f"{'purge' if purge else 'uninstall'} {pkgs}",
+            )
+
     # apt install (stop before "is failing", "please", etc.)
     m = re.search(
         r"\b(?:apt(?:-get)?\s+)?install\s+(?:the\s+)?(?:package\s+)?"
