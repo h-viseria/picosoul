@@ -1,4 +1,7 @@
-"""Deterministic first-run setup (no LLM): browser / office / PDF.
+"""Deterministic first-run / remove-apps setup (no LLM).
+
+Install: browser / LibreOffice / PDF / VLC / photo (eog) via portable or apt.
+Remove: same apps via ``picosoul-agent --remove-apps`` / ``picosoul-remove-apps``.
 
 Browser: choose Firefox (portable / apt) or Brave (official apt).
 Other apps: portable USB bundle, then apt.
@@ -87,6 +90,15 @@ BUNDLES: tuple[BundleOffer, ...] = (
         link_name="vlc",
         portable_name_contains=("vlc",),
         portable_suffixes=(".appimage",),
+    ),
+    BundleOffer(
+        id="photo",
+        title="Photo viewer (Eye of GNOME)",
+        check_bins=("eog",),
+        apt_packages=("eog",),
+        link_name="eog",
+        portable_name_contains=(),
+        portable_suffixes=(),
     ),
 )
 
@@ -797,6 +809,7 @@ def _icon_for_bundle(
         "office": "libreoffice-writer",
         "pdf": "evince",
         "media": "vlc",
+        "photo": "eog",
     }.get(kind, bundle.link_name)
     return theme
 
@@ -1493,7 +1506,231 @@ def _bundle_enabled(bundle: BundleOffer, fr: FirstRunConfig) -> bool:
         return fr.ask_pdf
     if bundle.id == "media":
         return fr.ask_media
+    if bundle.id == "photo":
+        return bool(getattr(fr, "ask_photo", True))
     return True
+
+
+def _browser_flavors_installed() -> list[tuple[str, str, list[str], tuple[str, ...]]]:
+    """
+    Detect installed browser flavors for uninstall prompts.
+    Returns (flavor_id, label, apt_packages, bin_names).
+    """
+    flavors: list[tuple[str, str, list[str], tuple[str, ...]]] = []
+    if which("brave-browser") or which("brave"):
+        flavors.append(
+            (
+                "brave",
+                "Brave browser",
+                ["brave-browser"],
+                ("brave-browser", "brave"),
+            )
+        )
+    ff_pkg: list[str] = []
+    if which("firefox-esr"):
+        ff_pkg = ["firefox-esr"]
+    elif which("firefox"):
+        ff_path = (which("firefox") or "").lower()
+        if "snap" not in ff_path:
+            ff_pkg = ["firefox"]
+    if ff_pkg or which("firefox") or which("firefox-esr"):
+        flavors.append(
+            (
+                "firefox",
+                "Firefox browser",
+                ff_pkg,
+                ("firefox", "firefox-esr"),
+            )
+        )
+    return flavors
+
+
+def _desktop_roots() -> list[Path]:
+    roots: list[Path] = []
+    try:
+        from osagent.desktop_icons import desktop_dir
+
+        roots.append(desktop_dir())
+    except Exception:
+        roots.append(Path.home() / "Desktop")
+    roots.append(Path.home() / ".local" / "share" / "applications")
+    return roots
+
+
+def _remove_desktop_stubs(
+    bundle: BundleOffer, *, extra_ids: tuple[str, ...] = ()
+) -> None:
+    patterns = [
+        f"picosoul-{bundle.id}*.desktop",
+        f"picosoul-{bundle.link_name}*.desktop",
+    ]
+    if bundle.id == "browser":
+        patterns.extend(
+            [
+                "picosoul-brave*.desktop",
+                "picosoul-firefox*.desktop",
+                "picosoul-browser*.desktop",
+            ]
+        )
+    if bundle.id == "office":
+        patterns.extend(
+            [
+                "picosoul-libreoffice*.desktop",
+                "picosoul-writer*.desktop",
+                "picosoul-calc*.desktop",
+                "picosoul-impress*.desktop",
+            ]
+        )
+    if bundle.id == "pdf":
+        patterns.append("picosoul-evince*.desktop")
+    if bundle.id == "media":
+        patterns.append("picosoul-vlc*.desktop")
+    if bundle.id == "photo":
+        patterns.extend(["picosoul-eog*.desktop", "picosoul-photo*.desktop"])
+    for eid in extra_ids:
+        patterns.append(f"picosoul-{eid}*.desktop")
+    for root in _desktop_roots():
+        if not root.is_dir():
+            continue
+        for pat in patterns:
+            for p in root.glob(pat):
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+
+
+def _unlink_portable_bin(
+    bundle: BundleOffer, *, bin_names: tuple[str, ...] | None = None
+) -> None:
+    bind = _bin_dir()
+    names = set(bin_names) if bin_names is not None else {bundle.link_name, *bundle.check_bins}
+    if bin_names is None and bundle.id == "browser":
+        names.update({"brave-browser", "brave", "firefox", "firefox-esr"})
+    for name in names:
+        link = bind / name
+        try:
+            # Only remove symlinks we created under ~/.local/bin
+            if link.is_symlink():
+                link.unlink()
+        except OSError:
+            pass
+
+
+def _apt_remove_packages(pkgs: list[str]) -> bool:
+    if not pkgs or package_manager() != "apt":
+        return True
+    from osagent.agent.app_installer import uninstall_app
+
+    result = uninstall_app(
+        pkgs,
+        max_debug_steps=8,
+        purge=False,
+        on_progress=lambda m: print(f"  {m}", flush=True),
+    )
+    print(f"  {result.message}")
+    return bool(result.ok)
+
+
+def run_uninstall_apps_setup(*, host: HostOS) -> None:
+    """
+    Interactive no-LLM uninstall for key apps (browser / LibreOffice / PDF / VLC / photo).
+    Mirrors first-run but removes packages when the user confirms.
+    """
+    if host != HostOS.LINUX:
+        print("App remove setup is for Linux / PicoSoul live.")
+        return
+    if not sys.stdin.isatty():
+        print("App remove setup needs an interactive terminal.")
+        return
+
+    print("")
+    print("━━ PicoSoul remove apps (no AI required) ━━")
+    print("Only apps detected as installed are listed. Default answer is No.")
+    print("")
+
+    state = _load_state()
+    done: dict[str, Any] = dict(state.get("done") or {})
+    skipped: dict[str, Any] = dict(state.get("skipped") or {})
+    removed_any = False
+    browser_removed = False
+
+    for bundle in BUNDLES:
+        if bundle.id == "browser":
+            flavors = _browser_flavors_installed()
+            portable_only = bool(_already_present(bundle)) and not flavors
+            if not flavors and not portable_only:
+                continue
+            for flavor_id, label, pkgs, bins in flavors:
+                print(f"• {label}")
+                found = " / ".join(b for b in bins if which(b)) or ", ".join(pkgs) or flavor_id
+                print(f"  Found: {found}")
+                print(
+                    f"  apt remove: {', '.join(pkgs) if pkgs else '(portable/symlink only)'}"
+                )
+                if not _ask_yn("  Uninstall / remove this app now?"):
+                    continue
+                ok = _apt_remove_packages(pkgs)
+                _unlink_portable_bin(bundle, bin_names=bins)
+                _remove_desktop_stubs(bundle, extra_ids=(flavor_id,))
+                if ok:
+                    browser_removed = True
+                    removed_any = True
+                    print("  Removed.")
+            if portable_only:
+                print(f"• {bundle.title} (portable)")
+                print(f"  Found: {_already_present(bundle)}")
+                print("  apt remove: (portable/symlink only)")
+                if _ask_yn("  Uninstall / remove this app now?"):
+                    _unlink_portable_bin(bundle)
+                    _remove_desktop_stubs(bundle)
+                    browser_removed = True
+                    removed_any = True
+                    print("  Removed.")
+            if browser_removed:
+                done.pop(bundle.id, None)
+                skipped[bundle.id] = {"reason": "uninstalled"}
+            continue
+
+        present = _already_present(bundle)
+        if not present:
+            continue
+        pkgs = list(bundle.apt_packages)
+        print(f"• {bundle.title}")
+        print(f"  Found: {present}")
+        print(f"  apt remove: {', '.join(pkgs)}")
+        if not _ask_yn("  Uninstall / remove this app now?"):
+            continue
+        ok = _apt_remove_packages(pkgs)
+        _unlink_portable_bin(bundle)
+        _remove_desktop_stubs(bundle)
+        if ok:
+            done.pop(bundle.id, None)
+            skipped[bundle.id] = {"reason": "uninstalled"}
+            removed_any = True
+            print("  Removed.")
+
+    state["done"] = done
+    state["skipped"] = skipped
+    _save_state(state)
+
+    if removed_any:
+        try:
+            from osagent.desktop_icons import sync_desktop_icons
+
+            print("")
+            print("• Refreshing desktop icons…")
+            sync_desktop_icons(quiet=False)
+        except Exception as exc:
+            print(f"  (desktop icon sync: {exc})")
+    else:
+        print("Nothing removed.")
+
+    print("")
+    print("Done. Re-install anytime: picosoul-agent --first-run")
+    print("Remove apps again: picosoul-agent --remove-apps")
+    print("  or: picosoul-remove-apps")
+    print("")
 
 
 def run_first_run_setup(
@@ -1656,6 +1893,7 @@ def run_first_run_setup(
 
     print("")
     print("First-run setup finished. (Re-run prompts later with: picosoul-agent --first-run)")
+    print("Remove apps anytime: picosoul-remove-apps  (or: picosoul-agent --remove-apps)")
     print("Default apps anytime: say 'show default apps' / 'edit default apps'")
     print("  or run: picosoul-setup-defaults")
     if not _persistence_active():
