@@ -49,11 +49,12 @@ First-run asks which browser (Firefox vs Brave). Every successful app install
 gets a desktop + applications-menu launcher (`~/Desktop/picosoul-*.desktop`).
 
 Installed suite apps (LibreOffice Writer/Calc/Impress, ArtCraft apps, VLC, Evince,
-Firefox/Brave) also get Desktop icons via `picosoul-sync-desktop-icons` (runs at
-login and after first-run / defaults setup). Helpers always on the Desktop:
+Eye of GNOME, Firefox/Brave) also get Desktop icons via `picosoul-sync-desktop-icons`
+(runs at login and after first-run / defaults / remove-apps). Helpers always on the Desktop:
 
 - **LLM setup** → `picosoul-setup-llm`
 - **Default apps** → `picosoul-setup-defaults`
+- **Remove apps** → `picosoul-remove-apps` (or `picosoul-agent --remove-apps`)
 
 
 Portable hits are symlinked into `~/.local/bin` (`firefox`, `libreoffice`, …).
@@ -62,6 +63,13 @@ Re-create icons for apps already installed:
 
 ```bash
 picosoul-agent --first-run
+```
+
+Uninstall the same apps without chat/tools (interactive Yes/No):
+
+```bash
+picosoul-remove-apps
+# or: picosoul-agent --remove-apps
 ```
 
 ## Where to get AppImages / tarball
@@ -76,6 +84,7 @@ picosoul-agent --first-run
 
 ```bash
 picosoul-agent --first-run
+picosoul-agent --remove-apps
 picosoul-agent --skip-first-run
 ```
 
