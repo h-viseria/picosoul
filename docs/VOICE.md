@@ -20,8 +20,9 @@ First start may download the small English model (~40 MB) into the state dir.
 
 If you rebuilt **both** ISO and payload with current `requirements-payload.txt`:
 
-- **No** persistence pip step is required for vosk/sounddevice (they’re in payload `vendor/`).
-- You still need ISO package **`libportaudio2`** (mic backend).
+- **No** persistence pip step is required when vosk/sounddevice are in payload `vendor/`.
+- You still need ISO packages **`libportaudio2`** (mic) and **`python3-pip`** (fallback install).
+- If `start audio` says pip missing / libs missing: run **`picosoul-fix-voice`** (installs pip + vosk into persistence).
 
 Check on the stick:
 
