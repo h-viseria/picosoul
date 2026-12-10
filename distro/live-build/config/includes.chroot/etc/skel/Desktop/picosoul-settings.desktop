@@ -2,7 +2,7 @@
 Type=Application
 Name=Settings
 Comment=PicoSoul Settings — LLM, default apps, desktop
-Exec=picosoul-settings
+Exec=env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 -T PicoSoul-Settings -geometry 100x32+80+80 -e picosoul-settings
 Icon=preferences-system
 Terminal=false
 Categories=Settings;System;
