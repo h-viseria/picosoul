@@ -2,7 +2,7 @@
 Type=Application
 Name=Default apps
 Comment=Choose LibreOffice / ArtCraft / VLC / PhotoCraft defaults
-Exec=picosoul-settings
+Exec=env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 -T PicoSoul-Default-apps -geometry 100x32+80+80 -e picosoul-setup-defaults
 Icon=preferences-desktop-default-applications
 Terminal=false
 Categories=Settings;System;
