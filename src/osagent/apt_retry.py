@@ -88,8 +88,10 @@ def apt_env() -> dict[str, str]:
     return _env()
 
 
-def _run(argv: list[str], *, timeout: int = 600) -> tuple[int, str, str]:
-    return run_cmd(argv, timeout=timeout, env=_env())
+def _run(
+    argv: list[str], *, timeout: int = 600, capture: bool = True
+) -> tuple[int, str, str]:
+    return run_cmd(argv, timeout=timeout, env=_env(), capture=capture)
 
 
 def _safe_is_file(path: Path) -> bool:
@@ -460,7 +462,9 @@ def repair_step(step: str) -> InstallAttempt:
         return InstallAttempt(0, step, False, f"OSError: {exc}")
 
 
-def _install_once(packages: list[str], *, no_recommends: bool) -> tuple[bool, str]:
+def _install_once(
+    packages: list[str], *, no_recommends: bool, stream: bool = False
+) -> tuple[bool, str]:
     prefix = _apt_prefix()
     # Refresh conf + opts every attempt
     cmd = [*prefix, "apt-get", *_apt_log_opts(), "install", "-y"]
@@ -468,7 +472,12 @@ def _install_once(packages: list[str], *, no_recommends: bool) -> tuple[bool, st
         cmd.append("--no-install-recommends")
     cmd.extend(["--", *packages])
     try:
-        code, out, err = _run(cmd, timeout=900)
+        # Stream to the TTY during interactive first-run so apt does not look hung
+        code, out, err = _run(cmd, timeout=900, capture=not stream)
+        if stream:
+            return code == 0, (
+                f"apt-get install exited {code}" if code != 0 else "OK"
+            )
         blob = ((err or "") + "\n" + (out or "")).strip()
         return code == 0, blob[-1200:]
     except OSError as exc:
@@ -481,10 +490,12 @@ def install_packages(
     max_tries: int = 10,
     no_recommends: bool = True,
     update_first: bool = True,
+    stream: bool | None = None,
 ) -> InstallReport:
     """
     Install with up to max_tries attempts.
     Always bind-mounts a fresh /var/log/apt before apt runs (fixes ESTALE errno 116).
+    stream=True (default when stdin is a TTY) shows apt output live.
     """
     if package_manager() != "apt":
         return InstallReport(ok=False, message="Only apt is supported", packages=list(packages))
@@ -495,6 +506,9 @@ def install_packages(
 
     report = InstallReport(ok=False, message="", packages=pkgs)
     attempts: list[InstallAttempt] = []
+    import sys
+
+    live = bool(sys.stdin.isatty()) if stream is None else bool(stream)
 
     repair_cycle = [
         "fix_stale_apt_logs",
@@ -519,9 +533,13 @@ def install_packages(
     attempts.append(att0)
 
     if update_first:
+        if live:
+            print("  apt-get update…", flush=True)
         att = repair_step("apt_update")
         att.n = 0
         attempts.append(att)
+        if live and not att.ok:
+            print(f"  apt update warning: {(att.detail or '')[:200]}", flush=True)
 
     try:
         pending = [p for p in pkgs if not _pkg_installed(p)]
@@ -541,8 +559,16 @@ def install_packages(
     while try_n < max_tries and pending:
         try_n += 1
         batch = pending[:1] if one_by_one else list(pending)
+        if live:
+            print(
+                f"  apt-get install {' '.join(batch)} "
+                f"(try {try_n}/{max_tries}; may take several minutes)…",
+                flush=True,
+            )
         try:
-            ok, detail = _install_once(batch, no_recommends=no_recommends)
+            ok, detail = _install_once(
+                batch, no_recommends=no_recommends, stream=live
+            )
         except OSError as exc:
             ok, detail = False, f"OSError: {exc}"
 
