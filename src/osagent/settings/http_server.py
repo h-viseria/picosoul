@@ -124,6 +124,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 def _open_browser(url: str) -> None:
     import os
+    import shutil
 
     if os.name == "nt":
         try:
@@ -133,14 +134,40 @@ def _open_browser(url: str) -> None:
         except Exception:
             pass
         return
-    try:
-        subprocess.Popen(
-            ["xdg-open", url],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+
+    # Prefer a real browser binary — xdg-open alone often no-ops with no default browser
+    candidates: list[list[str]] = []
+    for bin_name in (
+        "brave-browser",
+        "brave",
+        "firefox-esr",
+        "firefox",
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "xdg-open",
+    ):
+        path = shutil.which(bin_name)
+        if path:
+            candidates.append([path, url])
+    opened = False
+    for cmd in candidates:
+        try:
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            opened = True
+            break
+        except OSError:
+            continue
+    if not opened:
+        print(
+            "  No browser found to open Settings. Install Brave/Firefox, then visit:",
+            flush=True,
         )
-    except OSError:
-        pass
+        print(f"  {url}", flush=True)
 
 
 def ensure_server(*, port: int = SETTINGS_PORT) -> str:
@@ -170,8 +197,9 @@ def serve_blocking(*, port: int = SETTINGS_PORT, open_browser: bool = True) -> N
     url = ensure_server(port=port)
     # Give the listen socket a tick before Brave connects
     time.sleep(0.35)
-    print(f"PicoSoul Settings → {url}")
-    print("Leave this window open while using Settings. Ctrl+C to stop.")
+    print(f"PicoSoul Settings → {url}", flush=True)
+    print("Leave this window open while using Settings. Ctrl+C to stop.", flush=True)
+    print("If no browser window opens, paste the URL above into Firefox/Brave.", flush=True)
     if open_browser:
         _open_browser(url)
     try:
