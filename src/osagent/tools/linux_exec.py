@@ -36,29 +36,44 @@ def run_cmd(
     input_text: str | None = None,
     env: dict[str, str] | None = None,
     cwd: str | None = None,
+    capture: bool = True,
 ) -> tuple[int, str, str]:
+    """
+    Run a command. When capture=False, stdout/stderr go to the terminal
+    (needed for long apt installs so the UI does not look hung).
+    """
     merged = os.environ.copy()
     if env:
         merged.update(env)
     try:
-        completed = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=max(1, min(int(timeout), 1800)),
-            input=input_text,
-            env=merged,
-            cwd=cwd,
-            check=False,
-        )
+        if capture:
+            completed = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                timeout=max(1, min(int(timeout), 1800)),
+                input=input_text,
+                env=merged,
+                cwd=cwd,
+                check=False,
+            )
+        else:
+            completed = subprocess.run(
+                argv,
+                timeout=max(1, min(int(timeout), 1800)),
+                input=input_text,
+                env=merged,
+                cwd=cwd,
+                check=False,
+            )
     except FileNotFoundError:
         return 127, "", f"Command not found: {argv[0]}"
     except subprocess.TimeoutExpired:
         return 124, "", f"Timed out after {timeout}s"
     return (
         int(completed.returncode),
-        (completed.stdout or "").strip(),
-        (completed.stderr or "").strip(),
+        (completed.stdout or "").strip() if capture else "",
+        (completed.stderr or "").strip() if capture else "",
     )
 
 
