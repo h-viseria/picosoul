@@ -2,7 +2,7 @@
 Type=Application
 Name=LLM setup
 Comment=Configure local or cloud LLM for PicoSoul
-Exec=picosoul-settings
+Exec=env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 -T PicoSoul-LLM-setup -geometry 100x32+80+80 -e picosoul-setup-llm
 Icon=utilities-terminal
 Terminal=false
 Categories=Settings;System;
