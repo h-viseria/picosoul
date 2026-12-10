@@ -42,6 +42,8 @@ _BROWSER_ALIASES: dict[str, tuple[str, ...]] = {
     "chrome": ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"),
     "google chrome": ("google-chrome", "google-chrome-stable", "chromium"),
     "brave": ("brave-browser", "brave"),
+    "picosurf": ("picosurf",),
+    "pico surf": ("picosurf",),
     "firefox": ("firefox", "firefox-esr"),
     "edge": ("microsoft-edge", "microsoft-edge-stable"),
 }
