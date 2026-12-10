@@ -21,11 +21,16 @@ if [ -d /etc/skel/Desktop ]; then
     fi
   done
 fi
-# Ensure Settings launcher even if skel missing
+# Ensure Settings launcher even if skel missing (must use xterm — helpers need a TTY)
+xterm_exec() {
+  # $1=title $2=command
+  printf 'env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 -T %s -geometry 100x32+80+80 -e %s' "$1" "$2"
+}
 if [ ! -f "$DESK/picosoul-settings.desktop" ] && command -v picosoul-settings >/dev/null 2>&1; then
   printf '%s\n' \
     '[Desktop Entry]' 'Type=Application' 'Name=Settings' \
-    'Comment=PicoSoul Settings' 'Exec=picosoul-settings' \
+    'Comment=PicoSoul Settings' \
+    "Exec=$(xterm_exec PicoSoul-Settings picosoul-settings)" \
     'Icon=preferences-system' 'Terminal=false' \
     >"$DESK/picosoul-settings.desktop"
   chmod +x "$DESK/picosoul-settings.desktop" 2>/dev/null || true
