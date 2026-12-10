@@ -1,12 +1,14 @@
 #!/bin/sh
 # Open PicoSoul Settings (HTML UI from payload). Keep this process running.
+# Must be started from a terminal / xterm desktop launcher (needs a visible TTY).
 export LANG="${LANG:-C.UTF-8}"
 export LC_ALL="${LC_ALL:-C.UTF-8}"
 
 echo ""
 echo "  Starting PicoSoul Settings…"
-echo "  Browser: http://127.0.0.1:8765/"
+echo "  Open in a browser: http://127.0.0.1:8765/"
 echo "  Leave this terminal open while using Settings."
+echo "  (If no browser is installed yet, run: picosoul-agent --first-run)"
 echo ""
 
 if command -v picosoul-agent >/dev/null 2>&1; then
@@ -20,4 +22,6 @@ if [ -d "$ROOT/src/osagent" ]; then
   exec python3 -m osagent.settings --serve-only "$@"
 fi
 echo "PicoSoul Settings needs the agent payload. Run: picosoul-agent"
+echo "Press Enter to close."
+read -r _
 exit 1
