@@ -138,7 +138,8 @@ def build_tools() -> list[Tool]:
             id="linux.packages.install",
             description=(
                 "Install app/package(s). On failure runs debug_loop "
-                "(space/logs/dpkg/locks) then retries. Aliases: libreoffice/office."
+                "(space/logs/dpkg/locks) then retries. Aliases: libreoffice/office. "
+                "Special: picosurf → download GitHub .deb + WebKitGTK (OK if Brave exists)."
             ),
             parameters={
                 "type": "object",
@@ -586,10 +587,26 @@ def _split_packages(raw: str) -> list[str] | ToolResult:
     parts = [p for p in re.split(r"[\s,]+", (raw or "").strip()) if p]
     if not parts:
         return ToolResult(ok=False, message="No package names given")
+    # Collapse "pico surf" / "pico-surf" → picosurf before validation
+    joined = " ".join(parts)
+    joined = re.sub(r"\bpico\s*[-_]?\s*surf\b", "picosurf", joined, flags=re.I)
+    parts = [p for p in re.split(r"[\s,]+", joined.strip()) if p]
     for p in parts:
         if not _SAFE_PKG.match(p) or p.startswith("-"):
             return ToolResult(ok=False, message=f"Invalid package name: {p}")
     return parts
+
+
+def _partition_picosurf(pkgs: list[str]) -> tuple[bool, list[str]]:
+    """Return (wants_picosurf, remaining_apt_packages)."""
+    want = False
+    rest: list[str] = []
+    for p in pkgs:
+        if p.lower().replace("-", "").replace("_", "") == "picosurf":
+            want = True
+        else:
+            rest.append(p)
+    return want, rest
 
 
 def _apt_prefix() -> list[str]:
@@ -787,13 +804,32 @@ def _pkg_install(args: dict) -> ToolResult:
     # First apt_retry burst, then debug_loop owns remaining repair budget
     first = max(1, min(3, max_tries))
     debug_steps = max(3, min(10, max_tries))
-    return install_app(
-        pkgs,
-        max_tries=first,
-        max_debug_steps=debug_steps,
-        update_first=bool(update_first),
-        on_progress=lambda m: print(f"  {m}", flush=True),
-    )
+
+    want_ps, rest = _partition_picosurf(pkgs)
+    parts: list[ToolResult] = []
+    if want_ps:
+        # GitHub .deb path — not in Debian apt indexes; OK with Brave already installed
+        from osagent.first_run import install_picosurf_app
+
+        parts.append(install_picosurf_app(interactive=False))
+    if rest:
+        parts.append(
+            install_app(
+                rest,
+                max_tries=first,
+                max_debug_steps=debug_steps,
+                update_first=bool(update_first),
+                on_progress=lambda m: print(f"  {m}", flush=True),
+            )
+        )
+    if not parts:
+        return ToolResult(ok=False, message="No packages specified")
+    if len(parts) == 1:
+        return parts[0]
+    ok = all(p.ok for p in parts)
+    msg = " | ".join(p.message for p in parts)
+    data: dict = {"results": [p.data for p in parts]}
+    return ToolResult(ok=ok, message=msg, data=data)
 
 
 def _pkg_remove(args: dict) -> ToolResult:
@@ -803,11 +839,31 @@ def _pkg_remove(args: dict) -> ToolResult:
     from osagent.agent.app_installer import uninstall_app
 
     purge = bool(args.get("purge"))
-    return uninstall_app(
-        pkgs,
-        max_debug_steps=10,
-        purge=purge,
-        on_progress=lambda m: print(f"  {m}", flush=True),
+    want_ps, rest = _partition_picosurf(pkgs)
+    parts: list[ToolResult] = []
+    if want_ps:
+        from osagent.first_run import uninstall_picosurf_app
+
+        parts.append(uninstall_picosurf_app(purge=purge))
+    if rest:
+        parts.append(
+            uninstall_app(
+                rest,
+                max_debug_steps=10,
+                purge=purge,
+                on_progress=lambda m: print(f"  {m}", flush=True),
+            )
+        )
+    if not parts:
+        return ToolResult(ok=False, message="No packages specified")
+    if len(parts) == 1:
+        return parts[0]
+    ok = all(p.ok for p in parts)
+    msg = " | ".join(p.message for p in parts)
+    return ToolResult(
+        ok=ok,
+        message=msg,
+        data={"results": [p.data for p in parts]},
     )
 
 
