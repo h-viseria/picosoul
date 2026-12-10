@@ -1343,8 +1343,17 @@ def _install_brave() -> str | None:
     if package_manager() != "apt":
         print("  apt not available — cannot install Brave.")
         return None
-    if not _network_ready():
+    # Prefer Brave CDN reachability; fall back to generic internet check
+    if not (
+        _http_reachable(
+            "https://brave-browser-apt-release.s3.brave.com/"
+            "brave-browser-archive-keyring.gpg",
+            timeout=12,
+        )
+        or _network_ready()
+    ):
         _hint_connect_network()
+        print("  Also need reachability to brave-browser-apt-release.s3.brave.com")
         return None
     if not _persistence_active():
         print("  Warning: no persistence — Brave repo + package may reset on reboot.")
@@ -1353,10 +1362,11 @@ def _install_brave() -> str | None:
     prefix = _apt_prefix()
     keyring = Path("/usr/share/keyrings/brave-browser-archive-keyring.gpg")
     sources = Path("/etc/apt/sources.list.d/brave-browser-release.sources")
-    print("  Adding Brave apt repository…")
+    print("  Adding Brave apt repository…", flush=True)
     # Keyring
     if not keyring.is_file():
         tmp = Path("/tmp/brave-browser-archive-keyring.gpg")
+        print("  Downloading Brave signing key…", flush=True)
         code, out, err = run_cmd(
             [
                 "curl",
@@ -1369,7 +1379,14 @@ def _install_brave() -> str | None:
         if code != 0 or not tmp.is_file():
             print(f"  Failed to download Brave keyring: {(err or out)[:300]}")
             return None
-        run_cmd([*prefix, "install", "-m", "0644", str(tmp), str(keyring)], timeout=30)
+        code, out, err = run_cmd(
+            [*prefix, "install", "-m", "0644", str(tmp), str(keyring)],
+            timeout=30,
+        )
+        if code != 0 or not keyring.is_file():
+            print(f"  Failed to install keyring: {(err or out)[:300]}")
+            print("  Tip: passwordless sudo is required (sudo -n).")
+            return None
     # Sources (DEB822)
     src_body = (
         "Types: deb\n"
@@ -1385,7 +1402,15 @@ def _install_brave() -> str | None:
     except OSError as exc:
         print(f"  Could not write sources file: {exc}")
         return None
-    run_cmd([*prefix, "install", "-m", "0644", str(tmp_src), str(sources)], timeout=30)
+    code, out, err = run_cmd(
+        [*prefix, "install", "-m", "0644", str(tmp_src), str(sources)],
+        timeout=30,
+    )
+    if code != 0 or not sources.is_file():
+        print(f"  Failed to install Brave apt source: {(err or out)[:300]}")
+        print("  Tip: passwordless sudo is required (sudo -n).")
+        return None
+    print("  Brave repo ready — installing brave-browser (~100MB+)…", flush=True)
     if not _apt_install(("brave-browser",)):
         return None
     hit = which("brave-browser") or which("brave")
