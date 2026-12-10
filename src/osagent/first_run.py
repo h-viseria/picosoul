@@ -53,10 +53,16 @@ BUNDLES: tuple[BundleOffer, ...] = (
     BundleOffer(
         id="browser",
         title="Web browser",
-        check_bins=("firefox", "firefox-esr", "brave-browser", "brave"),
-        apt_packages=("firefox-esr",),  # Brave uses a separate official repo
+        check_bins=(
+            "picosurf",
+            "firefox",
+            "firefox-esr",
+            "brave-browser",
+            "brave",
+        ),
+        apt_packages=("firefox-esr",),  # Brave / PicoSurf use separate installers
         link_name="firefox",
-        portable_name_contains=("firefox", "brave"),
+        portable_name_contains=("firefox", "brave", "picosurf"),
         portable_suffixes=(".appimage",),
     ),
     BundleOffer(
@@ -774,6 +780,8 @@ def _desktop_dir() -> Path:
 
 def _browser_kind_from_path(path: str | Path) -> str:
     low = str(path).lower()
+    if "picosurf" in low:
+        return "picosurf"
     if "brave" in low:
         return "brave"
     return "firefox"
@@ -806,6 +814,7 @@ def _icon_for_bundle(
         "browser": "firefox",
         "firefox": "firefox",
         "brave": "brave-browser",
+        "picosurf": "web-browser",
         "office": "libreoffice-writer",
         "pdf": "evince",
         "media": "vlc",
@@ -818,6 +827,8 @@ def _display_name_for_bundle(bundle: BundleOffer, *, flavor: str | None = None) 
     if bundle.id == "browser":
         if (flavor or "") == "brave":
             return "Brave"
+        if (flavor or "") == "picosurf":
+            return "PicoSurf"
         return "Firefox"
     return bundle.title.split("(")[0].strip()
 
@@ -844,11 +855,18 @@ def _install_desktop_launcher(
         hit = which(str(exec_cmd)) or which(bundle.link_name)
         if flavor == "brave":
             hit = which("brave-browser") or which("brave") or hit
+        elif flavor == "picosurf":
+            hit = which("picosurf") or hit
         if hit:
             exec_line = hit
             icon = _icon_for_bundle(bundle, Path(hit), flavor=flavor)
         else:
-            exec_line = "brave-browser" if flavor == "brave" else bundle.link_name
+            if flavor == "brave":
+                exec_line = "brave-browser"
+            elif flavor == "picosurf":
+                exec_line = "picosurf"
+            else:
+                exec_line = bundle.link_name
             icon = _icon_for_bundle(bundle, Path(exec_line), flavor=flavor)
 
     if " " in exec_line:
@@ -1420,6 +1438,152 @@ def _install_brave() -> str | None:
     return hit
 
 
+# Official PicoSurf .deb (Tauri / WebKitGTK) hosted on GitHub
+PICOSURF_DEB_URL = (
+    "https://github.com/h-viseria/opensource/raw/main/picosurf/dist/"
+    "PicoSurf_0.1.0_amd64.deb"
+)
+PICOSURF_DEB_NAME = "PicoSurf_0.1.0_amd64.deb"
+PICOSURF_RUNTIME_DEPS: tuple[str, ...] = (
+    "libwebkit2gtk-4.1-0",
+    "libgtk-3-0",
+    "libayatana-appindicator3-1",
+    "librsvg2-2",
+    "ca-certificates",
+)
+
+
+def _install_local_deb(deb_path: Path) -> bool:
+    """Install a local .deb via apt-get (resolves Depends)."""
+    if not deb_path.is_file():
+        print(f"  Deb not found: {deb_path}")
+        return False
+    prefix = _apt_prefix()
+    from osagent.apt_retry import apt_env, apt_log_opts
+
+    print(f"  apt-get install {deb_path.name}…", flush=True)
+    code, out, err = run_cmd(
+        [
+            *prefix,
+            "apt-get",
+            *apt_log_opts(),
+            "install",
+            "-y",
+            "--",
+            str(deb_path.resolve()),
+        ],
+        timeout=900,
+        env=apt_env(),
+        capture=False,
+    )
+    if code != 0:
+        print(f"  apt install of .deb failed (exit {code})", flush=True)
+        # Fallback: dpkg then fix deps
+        code2, out2, err2 = run_cmd(
+            [*prefix, "dpkg", "-i", "--", str(deb_path.resolve())],
+            timeout=300,
+            capture=False,
+        )
+        if code2 != 0:
+            run_cmd(
+                [*prefix, "apt-get", *apt_log_opts(), "-y", "-f", "install"],
+                timeout=600,
+                env=apt_env(),
+                capture=False,
+            )
+            code3, _, _ = run_cmd(
+                [*prefix, "dpkg", "-i", "--", str(deb_path.resolve())],
+                timeout=300,
+                capture=False,
+            )
+            if code3 != 0:
+                print(f"  dpkg -i failed: {(err2 or out2 or err or out)[:400]}")
+                return False
+    return True
+
+
+def _install_picosurf() -> str | None:
+    """Download PicoSurf .deb + WebKitGTK runtime deps, install. Returns binary path."""
+    if package_manager() != "apt":
+        print("  apt not available — cannot install PicoSurf.")
+        return None
+    if which("picosurf"):
+        hit = which("picosurf")
+        print(f"  PicoSurf already installed ({hit})")
+        return hit
+    if not (
+        _http_reachable(PICOSURF_DEB_URL, timeout=12) or _network_ready()
+    ):
+        _hint_connect_network()
+        print("  Also need GitHub reachability for the PicoSurf .deb.")
+        return None
+    if not _persistence_active():
+        print("  Warning: no persistence — PicoSurf may reset on reboot.")
+        if not _ask_yn("  Continue PicoSurf install anyway (ephemeral)?"):
+            return None
+
+    # Runtime deps (WebKitGTK 4.1 required by Tauri). Skip _apt_install
+    # so we do not re-prompt for persistence / network.
+    print("  Installing PicoSurf runtime deps (WebKitGTK)…", flush=True)
+    from osagent.agent.app_installer import install_app
+
+    deps = install_app(
+        list(PICOSURF_RUNTIME_DEPS),
+        max_tries=3,
+        max_debug_steps=8,
+        update_first=True,
+        on_progress=lambda m: print(f"  {m}", flush=True),
+    )
+    if not deps.ok:
+        print(f"  Runtime deps failed: {deps.message}")
+        print("  PicoSurf needs libwebkit2gtk-4.1-0 (Bookworm+).")
+        return None
+
+    dest_dir = _portable_write_dir() or Path("/tmp")
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        dest_dir = Path("/tmp")
+    deb = dest_dir / PICOSURF_DEB_NAME
+    print(f"  Downloading PicoSurf (~5 MB) → {deb} …", flush=True)
+    code, out, err = run_cmd(
+        ["curl", "-fL", "--retry", "3", "-o", str(deb), PICOSURF_DEB_URL],
+        timeout=300,
+        capture=False,
+    )
+    if code != 0 or not deb.is_file() or deb.stat().st_size < 100_000:
+        code, out, err = run_cmd(
+            ["wget", "-O", str(deb), PICOSURF_DEB_URL],
+            timeout=300,
+            capture=False,
+        )
+    if code != 0 or not deb.is_file() or deb.stat().st_size < 100_000:
+        print(f"  Download failed: {(err or out)[:400]}")
+        try:
+            deb.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
+
+    if not _install_local_deb(deb):
+        return None
+    hit = which("picosurf")
+    if not hit:
+        for cand in (
+            "/usr/bin/picosurf",
+            "/usr/local/bin/picosurf",
+            "/usr/bin/PicoSurf",
+        ):
+            if Path(cand).is_file():
+                hit = cand
+                break
+    if not hit:
+        print("  PicoSurf .deb installed but binary not found on PATH.")
+        return "/usr/bin/picosurf"
+    print(f"  PicoSurf ready: {hit}", flush=True)
+    return hit
+
+
 def _ask_menu(prompt: str, options: list[tuple[str, str]]) -> str | None:
     """options: (id, label). Returns id or None if skip/empty."""
     print(prompt)
@@ -1454,7 +1618,15 @@ def _offer_browser(bundle: BundleOffer) -> dict[str, Any] | None:
 
     portable = _find_portable(bundle)
     options: list[tuple[str, str]] = []
-    if portable and "brave" not in portable.name.lower():
+    # PicoSurf first — lightweight privacy browser (official .deb)
+    if package_manager() == "apt":
+        options.append(
+            (
+                "picosurf_deb",
+                "PicoSurf (privacy browser + local AI — .deb from GitHub)",
+            )
+        )
+    if portable and "brave" not in portable.name.lower() and "picosurf" not in portable.name.lower():
         options.append(("firefox_portable_usb", f"Firefox portable on USB ({portable.name})"))
     options.append(("firefox_portable_dl", "Firefox (download portable tarball)"))
     if package_manager() == "apt":
@@ -1462,11 +1634,39 @@ def _offer_browser(bundle: BundleOffer) -> dict[str, Any] | None:
         options.append(("brave_apt", "Brave (official apt — Chromium-based, often snappier)"))
     if portable and "brave" in portable.name.lower():
         options.insert(0, ("brave_portable", f"Brave portable on USB ({portable.name})"))
+    if portable and "picosurf" in portable.name.lower():
+        options.insert(0, ("picosurf_portable", f"PicoSurf portable on USB ({portable.name})"))
 
     print("• Web browser")
     choice = _ask_menu("  Choose a browser to install:", options)
     if not choice:
         return None
+
+    if choice == "picosurf_deb":
+        hit = _install_picosurf()
+        if hit:
+            _ensure_desktop_for_bundle(bundle, hit, flavor="picosurf")
+            return {
+                "via": "picosurf_deb",
+                "packages": ["picosurf"],
+                "flavor": "picosurf",
+                "path": hit,
+            }
+        return None
+
+    if choice == "picosurf_portable" and portable:
+        try:
+            dest = _bin_dir() / "picosurf"
+            if dest.is_symlink() or dest.exists():
+                dest.unlink()
+            _make_executable(portable)
+            dest.symlink_to(portable.resolve())
+            print(f"  Linked as {dest}")
+            _ensure_desktop_for_bundle(bundle, portable, flavor="picosurf")
+            return {"via": "portable", "path": str(portable), "flavor": "picosurf"}
+        except OSError as exc:
+            print(f"  Failed to link: {exc}")
+            return None
 
     if choice == "firefox_portable_usb" and portable:
         try:
@@ -1542,6 +1742,15 @@ def _browser_flavors_installed() -> list[tuple[str, str, list[str], tuple[str, .
     Returns (flavor_id, label, apt_packages, bin_names).
     """
     flavors: list[tuple[str, str, list[str], tuple[str, ...]]] = []
+    if which("picosurf") or Path("/usr/bin/picosurf").is_file():
+        flavors.append(
+            (
+                "picosurf",
+                "PicoSurf browser",
+                ["picosurf"],
+                ("picosurf",),
+            )
+        )
     if which("brave-browser") or which("brave"):
         flavors.append(
             (
@@ -1594,6 +1803,7 @@ def _remove_desktop_stubs(
             [
                 "picosoul-brave*.desktop",
                 "picosoul-firefox*.desktop",
+                "picosoul-picosurf*.desktop",
                 "picosoul-browser*.desktop",
             ]
         )
@@ -1631,7 +1841,9 @@ def _unlink_portable_bin(
     bind = _bin_dir()
     names = set(bin_names) if bin_names is not None else {bundle.link_name, *bundle.check_bins}
     if bin_names is None and bundle.id == "browser":
-        names.update({"brave-browser", "brave", "firefox", "firefox-esr"})
+        names.update(
+            {"brave-browser", "brave", "firefox", "firefox-esr", "picosurf"}
+        )
     for name in names:
         link = bind / name
         try:
