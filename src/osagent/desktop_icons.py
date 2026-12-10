@@ -161,6 +161,15 @@ CATALOG: tuple[DesktopApp, ...] = (
         categories="Network;WebBrowser;",
     ),
     DesktopApp(
+        id="picosurf",
+        name="PicoSurf",
+        bins=("picosurf",),
+        system_desktops=("picosurf.desktop", "PicoSurf.desktop"),
+        exec_cmd="picosurf",
+        icon="web-browser",
+        categories="Network;WebBrowser;",
+    ),
+    DesktopApp(
         id="settings",
         name="Settings",
         bins=("picosoul-settings", "xterm"),
@@ -287,7 +296,7 @@ def _app_available(app: DesktopApp) -> bool:
 
     dedicated = {"lowriter", "localc", "loimpress", "wordcraft", "gridcraft", "deckcraft",
                  "photocraft", "pdfcraft", "vlc", "evince", "eog", "firefox", "firefox-esr",
-                 "brave-browser", "brave"}
+                 "brave-browser", "brave", "picosurf"}
     if any(_bin_on_disk(b) for b in app.bins if b in dedicated):
         return True
     # Generic bins without a component desktop (e.g. only `libreoffice`) — skip suite fan-out
