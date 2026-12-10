@@ -1502,8 +1502,9 @@ def _install_local_deb(deb_path: Path) -> bool:
     return True
 
 
-def _install_picosurf() -> str | None:
+def _install_picosurf(*, interactive: bool | None = None) -> str | None:
     """Download PicoSurf .deb + WebKitGTK runtime deps, install. Returns binary path."""
+    ask = sys.stdin.isatty() if interactive is None else bool(interactive)
     if package_manager() != "apt":
         print("  apt not available — cannot install PicoSurf.")
         return None
@@ -1519,8 +1520,11 @@ def _install_picosurf() -> str | None:
         return None
     if not _persistence_active():
         print("  Warning: no persistence — PicoSurf may reset on reboot.")
-        if not _ask_yn("  Continue PicoSurf install anyway (ephemeral)?"):
-            return None
+        if ask:
+            if not _ask_yn("  Continue PicoSurf install anyway (ephemeral)?"):
+                return None
+        else:
+            print("  Continuing without persistence (agent/non-interactive).", flush=True)
 
     # Runtime deps (WebKitGTK 4.1 required by Tauri). Skip _apt_install
     # so we do not re-prompt for persistence / network.
@@ -1582,6 +1586,81 @@ def _install_picosurf() -> str | None:
         return "/usr/bin/picosurf"
     print(f"  PicoSurf ready: {hit}", flush=True)
     return hit
+
+
+def install_picosurf_app(*, interactive: bool | None = None) -> "ToolResult":
+    """
+    Agent / CLI entry: install PicoSurf from GitHub .deb (not Debian apt name).
+    Safe alongside Brave/Firefox — does not remove other browsers.
+    """
+    from osagent.tools.base import ToolResult
+
+    hit = _install_picosurf(interactive=interactive)
+    if not hit:
+        return ToolResult(
+            ok=False,
+            message=(
+                "PicoSurf install failed (network, deps, or .deb). "
+                "Needs GitHub + libwebkit2gtk-4.1-0."
+            ),
+            data={"packages": ["picosurf"], "via": "picosurf_deb"},
+        )
+    bundle = next(b for b in BUNDLES if b.id == "browser")
+    try:
+        _ensure_desktop_for_bundle(bundle, hit, flavor="picosurf")
+    except Exception as exc:
+        print(f"  (desktop launcher: {exc})", flush=True)
+    try:
+        from osagent.desktop_icons import sync_desktop_icons
+
+        sync_desktop_icons(quiet=True)
+    except Exception:
+        pass
+    return ToolResult(
+        ok=True,
+        message=f"Installed PicoSurf → {hit}",
+        data={"packages": ["picosurf"], "via": "picosurf_deb", "path": hit},
+    )
+
+
+def uninstall_picosurf_app(*, purge: bool = True) -> "ToolResult":
+    """Remove PicoSurf .deb package + desktop stubs (leaves Brave/Firefox alone)."""
+    from osagent.agent.app_installer import uninstall_app
+    from osagent.tools.base import ToolResult
+
+    if not (
+        which("picosurf")
+        or Path("/usr/bin/picosurf").is_file()
+        or Path("/usr/bin/PicoSurf").is_file()
+    ):
+        # Still try apt purge in case binary gone but package registered
+        pass
+    result = uninstall_app(
+        ["picosurf"],
+        max_debug_steps=8,
+        purge=purge,
+        on_progress=lambda m: print(f"  {m}", flush=True),
+    )
+    bundle = next(b for b in BUNDLES if b.id == "browser")
+    _unlink_portable_bin(bundle, bin_names=("picosurf",))
+    _remove_desktop_stubs(bundle, extra_ids=("picosurf",))
+    try:
+        from osagent.desktop_icons import sync_desktop_icons
+
+        sync_desktop_icons(quiet=True)
+    except Exception:
+        pass
+    if result.ok:
+        return ToolResult(
+            ok=True,
+            message="Removed PicoSurf",
+            data={"packages": ["picosurf"], "purge": purge},
+        )
+    return ToolResult(
+        ok=False,
+        message=result.message or "PicoSurf uninstall failed",
+        data={"packages": ["picosurf"], "purge": purge},
+    )
 
 
 def _ask_menu(prompt: str, options: list[tuple[str, str]]) -> str | None:
