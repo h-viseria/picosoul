@@ -49,7 +49,7 @@ First-run asks which browser (Firefox vs Brave). Every successful app install
 gets a desktop + applications-menu launcher (`~/Desktop/picosoul-*.desktop`).
 
 Installed suite apps (LibreOffice Writer/Calc/Impress, ArtCraft apps, VLC, Evince,
-Eye of GNOME, Firefox/Brave) also get Desktop icons via `picosoul-sync-desktop-icons`
+Eye of GNOME, PicoSurf/Firefox/Brave) also get Desktop icons via `picosoul-sync-desktop-icons`
 (runs at login and after first-run / defaults / remove-apps). Helpers always on the Desktop:
 
 - **LLM setup** → `picosoul-setup-llm`
