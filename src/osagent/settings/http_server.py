@@ -138,6 +138,7 @@ def _open_browser(url: str) -> None:
     # Prefer a real browser binary — xdg-open alone often no-ops with no default browser
     candidates: list[list[str]] = []
     for bin_name in (
+        "picosurf",
         "brave-browser",
         "brave",
         "firefox-esr",
