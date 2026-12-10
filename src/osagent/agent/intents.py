@@ -856,6 +856,29 @@ def _match_linux_sysadmin(lower: str, *, raw: str = "") -> IntentMatch | None:
             f"install {pkg} (retry)",
         )
 
+    # PicoSurf — GitHub .deb (works even when Brave/Firefox already installed)
+    if re.search(
+        r"\b(?:install|get|add)\b.+\b(?:pico\s*-?\s*surf|picosurf)\b"
+        r"|\b(?:pico\s*-?\s*surf|picosurf)\b.+\b(?:install|get|add)\b",
+        lower,
+    ) and not re.search(r"\b(uninstall|remove|purge)\b", lower):
+        return IntentMatch(
+            "linux.packages.install",
+            {"packages": "picosurf", "max_tries": 10},
+            "install PicoSurf (.deb)",
+        )
+    if re.search(
+        r"\b(?:uninstall|remove|purge)\b.+\b(?:pico\s*-?\s*surf|picosurf)\b"
+        r"|\b(?:pico\s*-?\s*surf|picosurf)\b.+\b(?:uninstall|remove|purge)\b",
+        lower,
+    ):
+        purge = bool(re.search(r"\bpurge\b", lower))
+        return IntentMatch(
+            "linux.packages.remove",
+            {"packages": "picosurf", "purge": purge},
+            f"{'purge' if purge else 'uninstall'} PicoSurf",
+        )
+
     # apt uninstall / remove
     m = re.search(
         r"\b(?:apt(?:-get)?\s+)?(?:uninstall|remove|purge)\s+(?:the\s+)?(?:package\s+)?"
