@@ -97,6 +97,7 @@ pin evince "Document Viewer" org.gnome.Evince.desktop evince.desktop evince
 pin vlc "VLC media player" vlc.desktop org.videolan.VLC.desktop vlc
 pin firefox "Firefox" firefox-esr.desktop firefox.desktop firefox-esr firefox
 pin brave "Brave" brave-browser.desktop brave.desktop brave-browser brave
+pin picosurf "PicoSurf" picosurf.desktop PicoSurf.desktop picosurf
 
 # Optional: full Python sync only if payload already mounted (no bootstrap)
 ROOT="${PICOSOUL_PAYLOAD_MOUNT:-/run/picosoul/payload}/opt/picosoul"
