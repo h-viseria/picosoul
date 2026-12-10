@@ -9,7 +9,8 @@ OUT="$STATE/config.local.toml"
 mkdir -p "$STATE" "$MODELS"
 
 ask() {
-  printf '%s' "$1"
+  # Prompt must go to stderr — stdout is captured by $(ask …)
+  printf '%s' "$1" >&2
   read -r ans || ans=""
   printf '%s\n' "$ans"
 }
@@ -22,6 +23,7 @@ echo ""
 mode=$(ask "1) Local model (llama.cpp on this PC)
 2) Cloud API (Google / Groq / OpenRouter / OpenAI)
 Choose [1/2]: ")
+mode=$(printf '%s' "$mode" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 
 case "$mode" in
   2|cloud|api|c|C)
@@ -32,6 +34,7 @@ case "$mode" in
     echo "  3) OpenRouter (use *:free models)"
     echo "  4) OpenAI-compatible (custom base URL)"
     prov=$(ask "Choose [1-4]: ")
+    prov=$(printf '%s' "$prov" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     key=$(ask "Paste API key (stored in $OUT): ")
     case "$prov" in
       1|gemini|g|G)
@@ -74,6 +77,8 @@ EOF
     echo "  3) Llama-3.2-1B-Instruct Q4_K_M  (~0.8 GB)"
     echo "  4) Qwen3.5-4B Q4_K_M             (~2.7 GB)  [needs stronger CPU]"
     pick=$(ask "Choose [1-4]: ")
+    # trim whitespace / CR
+    pick=$(printf '%s' "$pick" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
     case "$pick" in
       2)
         name="Qwen2.5-0.5B-Instruct (Q4_K_M)"
@@ -90,7 +95,13 @@ EOF
         file="Qwen3.5-4B-Q4_K_M.gguf"
         url="https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
         ;;
+      1|"")
+        name="Qwen2.5-1.5B-Instruct (Q4_K_M)"
+        file="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+        url="https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+        ;;
       *)
+        echo "Invalid choice '$pick' — using recommended 1.5B." >&2
         name="Qwen2.5-1.5B-Instruct (Q4_K_M)"
         file="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
         url="https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
@@ -113,6 +124,7 @@ port = 8080
 native_tools = false
 EOF
     echo ""
+    echo "Selected: $name  (choice=$pick)"
     echo "OK: local model → $path"
     if [ ! -f "$path" ]; then
       dl=$(ask "Download now (~may take a few minutes)? [y/N]: ")
