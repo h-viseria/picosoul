@@ -31,6 +31,16 @@ class DesktopApp:
     always: bool = False
 
 
+def _xterm_exec(command: str, title: str) -> str:
+    """Launch an interactive helper in a visible xterm (IceWM/pcmanfm need this)."""
+    # Avoid spaces in -T title so .desktop Exec= needs no extra quoting
+    safe = title.replace(" ", "-")
+    return (
+        "env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 "
+        f"-T {safe} -geometry 100x32+80+80 -e {command}"
+    )
+
+
 # LibreOffice + ArtCraft + VLC + PDF + helpers
 CATALOG: tuple[DesktopApp, ...] = (
     DesktopApp(
@@ -153,9 +163,9 @@ CATALOG: tuple[DesktopApp, ...] = (
     DesktopApp(
         id="settings",
         name="Settings",
-        bins=("picosoul-settings",),
+        bins=("picosoul-settings", "xterm"),
         system_desktops=(),
-        exec_cmd="picosoul-settings",
+        exec_cmd=_xterm_exec("picosoul-settings", "PicoSoul-Settings"),
         icon="preferences-system",
         categories="Settings;System;",
         terminal=False,
@@ -165,24 +175,33 @@ CATALOG: tuple[DesktopApp, ...] = (
     DesktopApp(
         id="llm-setup",
         name="LLM setup",
-        bins=("picosoul-settings", "picosoul-setup-llm"),
+        bins=("picosoul-setup-llm", "picosoul-settings", "xterm"),
         system_desktops=(),
-        exec_cmd="picosoul-settings",
+        exec_cmd=_xterm_exec("picosoul-setup-llm", "PicoSoul-LLM-setup"),
         icon="utilities-terminal",
         categories="Settings;System;",
         terminal=False,
-        comment="Configure local or cloud LLM (Settings UI)",
+        comment="Configure local or cloud LLM",
+        always=True,
+    ),
+    DesktopApp(
+        id="defaults-setup",
+        name="Default apps",
+        bins=("picosoul-setup-defaults", "picosoul-agent", "xterm"),
+        system_desktops=(),
+        exec_cmd=_xterm_exec("picosoul-setup-defaults", "PicoSoul-Default-apps"),
+        icon="preferences-desktop-default-applications",
+        categories="Settings;System;",
+        terminal=False,
+        comment="Choose LibreOffice / ArtCraft / VLC / PhotoCraft defaults",
         always=True,
     ),
     DesktopApp(
         id="remove-apps",
         name="Remove apps",
-        bins=("picosoul-remove-apps", "picosoul-agent"),
+        bins=("picosoul-remove-apps", "picosoul-agent", "xterm"),
         system_desktops=(),
-        exec_cmd=(
-            "env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 "
-            "-T 'PicoSoul remove apps' -geometry 100x32+80+80 -e picosoul-remove-apps"
-        ),
+        exec_cmd=_xterm_exec("picosoul-remove-apps", "PicoSoul-Remove-apps"),
         icon="application-x-executable",
         categories="Settings;System;",
         terminal=False,
@@ -255,7 +274,12 @@ def _app_available(app: DesktopApp) -> bool:
         if any(_bin_on_disk(b) for b in app.bins):
             return True
         # Helpers shipped on the ISO — still place the icon
-        return app.id in {"settings", "llm-setup", "defaults-setup", "remove-apps"}
+        return app.id in {
+            "settings",
+            "llm-setup",
+            "defaults-setup",
+            "remove-apps",
+        }
 
     # Prefer component .desktop (Writer vs Calc vs Impress)
     if app.system_desktops and _find_system_desktop(app.system_desktops) is not None:
