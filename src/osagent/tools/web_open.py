@@ -38,6 +38,9 @@ _BROWSER_ALIASES = {
     "msedge": "edge",
     "firefox": "firefox",
     "mozilla firefox": "firefox",
+    "brave": "brave",
+    "picosurf": "picosurf",
+    "pico surf": "picosurf",
 }
 
 # domain.tld or www.domain.tld with optional path/query
@@ -350,6 +353,7 @@ def resolve_open_target(raw_target: str) -> dict[str, Any] | None:
     # Strip trailing "in browser" / "in chrome"
     m = re.match(
         r"^(?P<body>.+?)\s+in\s+(?:the\s+)?(?P<br>browser|chrome|edge|firefox|"
+        r"brave|picosurf|pico surf|"
         r"google chrome|microsoft edge|msedge|mozilla firefox)\s*$",
         lower,
     )
