@@ -16,6 +16,7 @@ from osagent.settings.core import (
     open_settings_ui,
     set_default_app,
     set_llm,
+    set_telegram,
     set_wallpaper,
 )
 
@@ -82,6 +83,25 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Open the PicoSoul Settings HTML page in the browser.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "settings_set_telegram",
+        "description": (
+            "Configure optional Telegram DM channel. "
+            "enabled, bot_token, allow_from (numeric user ids), allow_destructive."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "bot_token": {"type": "string"},
+                "allow_from": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+                "allow_destructive": {"type": "boolean"},
+            },
+        },
+    },
 ]
 
 
@@ -105,6 +125,8 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         )
     if name == "settings_open_ui":
         return open_settings_ui(open_browser=True)
+    if name == "settings_set_telegram":
+        return set_telegram(arguments)
     return {"ok": False, "message": f"Unknown tool: {name}"}
 
 
