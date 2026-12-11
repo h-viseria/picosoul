@@ -10,6 +10,74 @@ from osagent.providers.openai_compat import OpenAICompatProvider
 
 
 def create_provider(cfg: AppConfig) -> LLMProvider:
+    """Eager provider — raises if keys/model path config is invalid.
+
+    Prefer create_provider_flexible() at agent startup so intent chat can run
+    before a local GGUF is downloaded.
+    """
+    return _build_provider(cfg)
+
+
+def create_provider_flexible(cfg: AppConfig) -> LLMProvider:
+    """
+    Startup helper: use a real provider when ready, else DeferredLLMProvider
+    so install/find/… intents work without blocking on model download.
+    """
+    from osagent.model_download import model_available
+    from osagent.providers.deferred import DeferredLLMProvider
+
+    provider = (cfg.llm.provider or "local").strip().lower()
+    if provider == "local":
+        if model_available(cfg.llm.local.model_path):
+            try:
+                return LocalLlamaProvider(cfg)
+            except Exception as exc:  # noqa: BLE001
+                return DeferredLLMProvider(cfg, reason=f"local provider error: {exc}")
+        return DeferredLLMProvider(cfg, reason="local GGUF not downloaded yet")
+
+    if provider == "api":
+        key = cfg.llm.api.resolve_api_key()
+        if key:
+            try:
+                return _build_provider(cfg)
+            except Exception as exc:  # noqa: BLE001
+                return DeferredLLMProvider(cfg, reason=str(exc))
+        return DeferredLLMProvider(cfg, reason="API key not set")
+
+    if provider in {"anthropic", "claude"}:
+        key = cfg.llm.anthropic.resolve_api_key()
+        if key:
+            try:
+                return _build_provider(cfg)
+            except Exception as exc:  # noqa: BLE001
+                return DeferredLLMProvider(cfg, reason=str(exc))
+        return DeferredLLMProvider(cfg, reason="Anthropic API key not set")
+
+    return DeferredLLMProvider(cfg, reason=f"unknown provider {provider!r}")
+
+
+def create_provider_now(cfg: AppConfig, *, interactive: bool = True) -> LLMProvider | None:
+    """
+    Activate a real provider now (used by DeferredLLMProvider on first chat).
+    For local: may prompt to download the GGUF when interactive.
+    """
+    from osagent.model_download import ensure_local_model, model_available
+
+    provider = (cfg.llm.provider or "local").strip().lower()
+    if provider == "local":
+        if not model_available(cfg.llm.local.model_path):
+            # ensure_local_model prompts once when interactive; no download if declined
+            ok = ensure_local_model(cfg, auto_yes=False)
+            if not ok:
+                return None
+        return LocalLlamaProvider(cfg)
+
+    # api / anthropic — build or raise
+    _ = interactive
+    return _build_provider(cfg)
+
+
+def _build_provider(cfg: AppConfig) -> LLMProvider:
     provider = cfg.llm.provider
     if provider == "local":
         return LocalLlamaProvider(cfg)
