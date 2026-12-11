@@ -123,6 +123,8 @@ class Agent:
         self._pending_install: str | None = None
         self._pending_install_error: str | None = None
         self._pending_pkg_op: str = "install"  # install | remove
+        # Optional confirm callback (Telegram / non-TTY channels)
+        self._confirm_ask: Any = None
 
     def _resolve_platform_tool(self, tool_id: str) -> str | None:
         """Map windows.* ↔ linux.* when the peer tool exists on this host."""
@@ -386,11 +388,12 @@ class Agent:
         *,
         assistant_note: str | None = None,
     ) -> str:
-        tr = self.tools.run(
-            name,
-            args,
-            confirm_destructive=self.cfg.agent.confirm_destructive,
-        )
+        run_kwargs: dict[str, Any] = {
+            "confirm_destructive": self.cfg.agent.confirm_destructive,
+        }
+        if self._confirm_ask is not None:
+            run_kwargs["ask"] = self._confirm_ask
+        tr = self.tools.run(name, args, **run_kwargs)
         if name in {"linux.packages.install", "linux.packages.remove"}:
             self._note_package_outcome(name, args, tr)
             # Stream debug progress into transcript when present
@@ -471,11 +474,12 @@ class Agent:
             except json.JSONDecodeError:
                 args = {}
             resolved = self._resolve_platform_tool(name) or name
-            tr = self.tools.run(
-                resolved,
-                args,
-                confirm_destructive=self.cfg.agent.confirm_destructive,
-            )
+            run_kwargs: dict[str, Any] = {
+                "confirm_destructive": self.cfg.agent.confirm_destructive,
+            }
+            if self._confirm_ask is not None:
+                run_kwargs["ask"] = self._confirm_ask
+            tr = self.tools.run(resolved, args, **run_kwargs)
             if resolved in {"linux.packages.install", "linux.packages.remove"}:
                 self._note_package_outcome(resolved, args, tr)
             if tr.ok:
