@@ -181,7 +181,22 @@ def get_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
             "config_local": str(_config_local()),
             "persistence_hint": "Settings live under /var/lib/picosoul (needs persistence).",
         },
+        "telegram": _telegram_snapshot(reveal_secrets=reveal_secrets),
     }
+
+
+def _telegram_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
+    try:
+        from osagent.telegram_channel import telegram_snapshot
+
+        return telegram_snapshot(reveal_secrets=reveal_secrets)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "enabled": False,
+            "ready": False,
+            "error": str(exc),
+            "hint": "Telegram channel unavailable.",
+        }
 
 
 def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
@@ -262,6 +277,12 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
         "model_path": str(path),
         "file_present": path.is_file(),
     }
+
+
+def set_telegram(payload: dict[str, Any]) -> dict[str, Any]:
+    from osagent.telegram_channel import set_telegram as _set
+
+    return _set(payload)
 
 
 def set_default_app(category: str, app: str, *, apply: bool = True) -> dict[str, Any]:
