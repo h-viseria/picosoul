@@ -235,9 +235,11 @@ def build_tools() -> list[Tool]:
         Tool(
             id="settings.set_llm",
             description=(
-                "Configure LLM via settings backend. provider=local|api. "
+                "Configure LLM via settings backend. provider=local|api|anthropic. "
                 "local preset=qwen25-1.5b|qwen25-0.5b|llama32-1b|qwen35-4b. "
-                "api preset=gemini|groq|openrouter|openai + api_key."
+                "api preset=gemini|groq|openrouter|openai + api_key. "
+                "anthropic preset=claude-sonnet-4-5|claude-sonnet-4-0|"
+                "claude-opus-4-1|claude-haiku-4-5 + api_key."
             ),
             parameters={
                 "type": "object",
