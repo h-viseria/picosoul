@@ -1438,12 +1438,15 @@ def _install_brave() -> str | None:
     return hit
 
 
-# Official PicoSurf .deb (Tauri / WebKitGTK) hosted on GitHub
+# Official PicoSurf .deb (Tauri / WebKitGTK) hosted on GitHub.
+# Deb control Package: is "pico-surf" (hyphen) — not "picosurf".
 PICOSURF_DEB_URL = (
     "https://github.com/h-viseria/opensource/raw/main/picosurf/dist/"
     "PicoSurf_0.1.0_amd64.deb"
 )
 PICOSURF_DEB_NAME = "PicoSurf_0.1.0_amd64.deb"
+# Actual dpkg names seen in the wild (current .deb uses pico-surf)
+PICOSURF_DPKG_NAMES: tuple[str, ...] = ("pico-surf", "picosurf", "PicoSurf")
 PICOSURF_RUNTIME_DEPS: tuple[str, ...] = (
     "libwebkit2gtk-4.1-0",
     "libgtk-3-0",
@@ -1451,6 +1454,194 @@ PICOSURF_RUNTIME_DEPS: tuple[str, ...] = (
     "librsvg2-2",
     "ca-certificates",
 )
+
+
+def _picosurf_bin_present() -> bool:
+    return bool(
+        which("picosurf")
+        or Path("/usr/bin/picosurf").is_file()
+        or Path("/usr/bin/PicoSurf").is_file()
+        or Path("/usr/local/bin/picosurf").is_file()
+    )
+
+
+def _picosurf_installed_dpkg_names() -> list[str]:
+    """Return dpkg package names that own PicoSurf (may be empty if portable-only)."""
+    found: list[str] = []
+    for name in PICOSURF_DPKG_NAMES:
+        code, out, _ = run_cmd(
+            ["dpkg-query", "-W", "-f=${Status}", name],
+            timeout=20,
+        )
+        if code == 0 and "installed" in (out or "").lower():
+            found.append(name)
+    # Also resolve via binary → package ownership
+    for cand in (
+        "/usr/bin/picosurf",
+        "/usr/bin/PicoSurf",
+        "/usr/local/bin/picosurf",
+        which("picosurf") or "",
+    ):
+        if not cand or not Path(cand).is_file():
+            continue
+        code, out, _ = run_cmd(["dpkg-query", "-S", cand], timeout=20)
+        if code != 0 or not (out or "").strip():
+            continue
+        # "pico-surf: /usr/bin/picosurf"
+        pkg = (out or "").split(":", 1)[0].strip()
+        if pkg and pkg not in found:
+            found.append(pkg)
+    return found
+
+
+def _stop_picosurf_procs() -> None:
+    run_cmd(["pkill", "-f", r"(^|/)picosurf(\s|$)"], timeout=10)
+    run_cmd(["pkill", "-f", r"(^|/)PicoSurf(\s|$)"], timeout=10)
+
+
+def _stop_brave_procs() -> None:
+    run_cmd(["pkill", "-f", r"(^|/)brave-browser(\s|$)"], timeout=10)
+    run_cmd(["pkill", "-f", r"(^|/)brave(\s|$)"], timeout=10)
+
+
+def _cleanup_bundle_residuals(bundle_id: str, *, flavor: str | None = None) -> None:
+    """Remove PicoSoul desktop stubs / portable symlinks after an uninstall."""
+    bundle = next((b for b in BUNDLES if b.id == bundle_id), None)
+    if bundle is None:
+        return
+    if bundle_id == "browser":
+        bins: tuple[str, ...]
+        extra: tuple[str, ...]
+        if flavor == "brave":
+            bins = ("brave-browser", "brave")
+            extra = ("brave",)
+        elif flavor == "picosurf":
+            bins = ("picosurf", "PicoSurf")
+            extra = ("picosurf", "pico-surf")
+        elif flavor == "firefox":
+            bins = ("firefox", "firefox-esr")
+            extra = ("firefox",)
+        else:
+            bins = (
+                "brave-browser",
+                "brave",
+                "firefox",
+                "firefox-esr",
+                "picosurf",
+                "PicoSurf",
+            )
+            extra = ("brave", "firefox", "picosurf", "pico-surf")
+        _unlink_portable_bin(bundle, bin_names=bins)
+        _remove_desktop_stubs(bundle, extra_ids=extra)
+    else:
+        _unlink_portable_bin(bundle)
+        _remove_desktop_stubs(bundle)
+    try:
+        from osagent.desktop_icons import sync_desktop_icons
+
+        sync_desktop_icons(quiet=True)
+    except Exception:
+        pass
+
+
+def install_brave_app(*, interactive: bool | None = None) -> "ToolResult":
+    """Add Brave apt repo if needed and install brave-browser."""
+    from osagent.tools.base import ToolResult
+
+    _ = interactive
+    hit = _install_brave()
+    if not hit:
+        return ToolResult(
+            ok=False,
+            message=(
+                "Brave install failed (need network + Brave apt repo). "
+                "Try again after Wi‑Fi is up."
+            ),
+            data={"packages": ["brave-browser"], "via": "brave_apt"},
+        )
+    bundle = next(b for b in BUNDLES if b.id == "browser")
+    try:
+        _ensure_desktop_for_bundle(bundle, hit, flavor="brave")
+    except Exception as exc:
+        print(f"  (desktop launcher: {exc})", flush=True)
+    try:
+        from osagent.desktop_icons import sync_desktop_icons
+
+        sync_desktop_icons(quiet=True)
+    except Exception:
+        pass
+    return ToolResult(
+        ok=True,
+        message=f"Installed Brave → {hit}",
+        data={"packages": ["brave-browser"], "via": "brave_apt", "path": hit},
+    )
+
+
+def uninstall_brave_app(*, purge: bool = True) -> "ToolResult":
+    """Remove Brave (brave-browser) + desktop stubs; leaves Firefox/PicoSurf alone."""
+    from osagent.agent.app_installer import uninstall_app
+    from osagent.tools.base import ToolResult
+
+    _stop_brave_procs()
+    result = uninstall_app(
+        ["brave-browser"],
+        max_debug_steps=8,
+        purge=purge,
+        on_progress=lambda m: print(f"  {m}", flush=True),
+    )
+    _cleanup_bundle_residuals("browser", flavor="brave")
+    if result.ok:
+        return ToolResult(
+            ok=True,
+            message="Removed Brave",
+            data={"packages": ["brave-browser"], "purge": purge},
+        )
+    return ToolResult(
+        ok=False,
+        message=result.message or "Brave uninstall failed",
+        data={"packages": ["brave-browser"], "purge": purge},
+    )
+
+
+def uninstall_firefox_app(*, purge: bool = True) -> "ToolResult":
+    """Remove Firefox ESR/apt and/or portable symlink + desktop stubs."""
+    from osagent.agent.app_installer import uninstall_app
+    from osagent.tools.base import ToolResult
+
+    run_cmd(["pkill", "-f", r"(^|/)firefox(-esr)?(\s|$)"], timeout=10)
+    result = uninstall_app(
+        ["firefox-esr", "firefox"],
+        max_debug_steps=8,
+        purge=purge,
+        on_progress=lambda m: print(f"  {m}", flush=True),
+    )
+    # Portable tarball under persistence
+    for root in (
+        _portable_write_dir(),
+        Path.home(),
+    ):
+        if root is None:
+            continue
+        for cand in (root / "firefox-bundle", root / "firefox"):
+            nested = cand / "firefox" / "firefox"
+            flat = cand / "firefox"
+            if cand.is_dir() and (nested.is_file() or flat.is_file()):
+                try:
+                    shutil.rmtree(cand, ignore_errors=True)
+                except OSError:
+                    pass
+    _cleanup_bundle_residuals("browser", flavor="firefox")
+    if result.ok:
+        return ToolResult(
+            ok=True,
+            message="Removed Firefox",
+            data={"packages": ["firefox-esr", "firefox"], "purge": purge},
+        )
+    return ToolResult(
+        ok=False,
+        message=result.message or "Firefox uninstall failed",
+        data={"packages": ["firefox-esr", "firefox"], "purge": purge},
+    )
 
 
 def _install_local_deb(deb_path: Path) -> bool:
@@ -1502,16 +1693,24 @@ def _install_local_deb(deb_path: Path) -> bool:
     return True
 
 
-def _install_picosurf(*, interactive: bool | None = None) -> str | None:
+def _install_picosurf(
+    *,
+    interactive: bool | None = None,
+    force: bool = False,
+) -> str | None:
     """Download PicoSurf .deb + WebKitGTK runtime deps, install. Returns binary path."""
     ask = sys.stdin.isatty() if interactive is None else bool(interactive)
     if package_manager() != "apt":
         print("  apt not available — cannot install PicoSurf.")
         return None
-    if which("picosurf"):
-        hit = which("picosurf")
+    if _picosurf_bin_present() and not force:
+        hit = which("picosurf") or "/usr/bin/picosurf"
         print(f"  PicoSurf already installed ({hit})")
+        print("  Tip: say 'reinstall picosurf' to fetch the latest .deb.", flush=True)
         return hit
+    if force and _picosurf_bin_present():
+        print("  Reinstalling PicoSurf from latest GitHub .deb…", flush=True)
+        _stop_picosurf_procs()
     if not (
         _http_reachable(PICOSURF_DEB_URL, timeout=12) or _network_ready()
     ):
@@ -1549,6 +1748,12 @@ def _install_picosurf(*, interactive: bool | None = None) -> str | None:
     except OSError:
         dest_dir = Path("/tmp")
     deb = dest_dir / PICOSURF_DEB_NAME
+    # Always re-fetch on force so we do not reuse a stale local copy
+    if force and deb.is_file():
+        try:
+            deb.unlink()
+        except OSError:
+            pass
     print(f"  Downloading PicoSurf (~5 MB) → {deb} …", flush=True)
     code, out, err = run_cmd(
         ["curl", "-fL", "--retry", "3", "-o", str(deb), PICOSURF_DEB_URL],
@@ -1588,14 +1793,19 @@ def _install_picosurf(*, interactive: bool | None = None) -> str | None:
     return hit
 
 
-def install_picosurf_app(*, interactive: bool | None = None) -> "ToolResult":
+def install_picosurf_app(
+    *,
+    interactive: bool | None = None,
+    force: bool = False,
+) -> "ToolResult":
     """
     Agent / CLI entry: install PicoSurf from GitHub .deb (not Debian apt name).
     Safe alongside Brave/Firefox — does not remove other browsers.
+    Package name inside the .deb is ``pico-surf``.
     """
     from osagent.tools.base import ToolResult
 
-    hit = _install_picosurf(interactive=interactive)
+    hit = _install_picosurf(interactive=interactive, force=force)
     if not hit:
         return ToolResult(
             ok=False,
@@ -1603,7 +1813,7 @@ def install_picosurf_app(*, interactive: bool | None = None) -> "ToolResult":
                 "PicoSurf install failed (network, deps, or .deb). "
                 "Needs GitHub + libwebkit2gtk-4.1-0."
             ),
-            data={"packages": ["picosurf"], "via": "picosurf_deb"},
+            data={"packages": ["pico-surf"], "via": "picosurf_deb"},
         )
     bundle = next(b for b in BUNDLES if b.id == "browser")
     try:
@@ -1616,50 +1826,104 @@ def install_picosurf_app(*, interactive: bool | None = None) -> "ToolResult":
         sync_desktop_icons(quiet=True)
     except Exception:
         pass
+    verb = "Reinstalled" if force else "Installed"
     return ToolResult(
         ok=True,
-        message=f"Installed PicoSurf → {hit}",
-        data={"packages": ["picosurf"], "via": "picosurf_deb", "path": hit},
+        message=f"{verb} PicoSurf → {hit}",
+        data={
+            "packages": ["pico-surf"],
+            "via": "picosurf_deb",
+            "path": hit,
+            "force": force,
+        },
     )
 
 
 def uninstall_picosurf_app(*, purge: bool = True) -> "ToolResult":
-    """Remove PicoSurf .deb package + desktop stubs (leaves Brave/Firefox alone)."""
-    from osagent.agent.app_installer import uninstall_app
+    """
+    Remove PicoSurf .deb + desktop stubs (leaves Brave/Firefox alone).
+
+    The published .deb registers as ``pico-surf`` (hyphen). Older code purged
+    ``picosurf``, which made apt fail and spin debug[1]…debug[10].
+    """
     from osagent.tools.base import ToolResult
 
-    if not (
-        which("picosurf")
-        or Path("/usr/bin/picosurf").is_file()
-        or Path("/usr/bin/PicoSurf").is_file()
-    ):
-        # Still try apt purge in case binary gone but package registered
-        pass
-    result = uninstall_app(
-        ["picosurf"],
-        max_debug_steps=8,
-        purge=purge,
-        on_progress=lambda m: print(f"  {m}", flush=True),
-    )
-    bundle = next(b for b in BUNDLES if b.id == "browser")
-    _unlink_portable_bin(bundle, bin_names=("picosurf",))
-    _remove_desktop_stubs(bundle, extra_ids=("picosurf",))
-    try:
-        from osagent.desktop_icons import sync_desktop_icons
+    _stop_picosurf_procs()
+    pkgs = _picosurf_installed_dpkg_names()
+    # Always try the real package id even if dpkg-query missed it
+    for name in PICOSURF_DPKG_NAMES:
+        if name not in pkgs:
+            pkgs.append(name)
 
-        sync_desktop_icons(quiet=True)
-    except Exception:
-        pass
-    if result.ok:
+    prefix = _apt_prefix()
+    from osagent.apt_retry import apt_env, apt_log_opts
+
+    action = "purge" if purge else "remove"
+    removed: list[str] = []
+    errors: list[str] = []
+
+    # Prefer a single apt-get with known names (no debug_loop — wrong name ≠ repairable)
+    cmd = [
+        *prefix,
+        "apt-get",
+        *apt_log_opts(),
+        action,
+        "-y",
+        "--",
+        *pkgs,
+    ]
+    print(f"  apt-get {action} {' '.join(pkgs)}…", flush=True)
+    code, out, err = run_cmd(cmd, timeout=300, env=apt_env())
+    blob = ((err or "") + "\n" + (out or "")).strip()
+    if code == 0:
+        removed = list(pkgs)
+    else:
+        # Per-package dpkg fallback (ignores "not installed")
+        for name in pkgs:
+            c2, o2, e2 = run_cmd(
+                [*prefix, "dpkg", "--" + ("purge" if purge else "remove"), name],
+                timeout=120,
+            )
+            detail = ((e2 or "") + "\n" + (o2 or "")).lower()
+            if c2 == 0:
+                removed.append(name)
+            elif "not installed" in detail or "is not installed" in detail:
+                continue
+            else:
+                errors.append(f"{name}: {(e2 or o2 or blob)[:200]}")
+
+    # Orphan binaries / portable copies when package never registered
+    for path in (
+        Path("/usr/bin/picosurf"),
+        Path("/usr/bin/PicoSurf"),
+        Path("/usr/local/bin/picosurf"),
+    ):
+        if path.is_file() or path.is_symlink():
+            c3, _, e3 = run_cmd([*prefix, "rm", "-f", "--", str(path)], timeout=30)
+            if c3 != 0 and path.exists():
+                errors.append(f"could not remove {path}: {e3[:120]}")
+
+    _cleanup_bundle_residuals("browser", flavor="picosurf")
+
+    still = _picosurf_bin_present() or bool(_picosurf_installed_dpkg_names())
+    if not still:
         return ToolResult(
             ok=True,
-            message="Removed PicoSurf",
-            data={"packages": ["picosurf"], "purge": purge},
+            message="Removed PicoSurf (package pico-surf)",
+            data={
+                "packages": removed or ["pico-surf"],
+                "purge": purge,
+                "via": "picosurf_deb",
+            },
         )
     return ToolResult(
         ok=False,
-        message=result.message or "PicoSurf uninstall failed",
-        data={"packages": ["picosurf"], "purge": purge},
+        message=(
+            "PicoSurf uninstall incomplete. "
+            + ("; ".join(errors) if errors else blob[:300] or "binary still present")
+            + " — try: sudo apt-get purge -y pico-surf"
+        ),
+        data={"packages": pkgs, "purge": purge, "errors": errors},
     )
 
 
@@ -1821,12 +2085,12 @@ def _browser_flavors_installed() -> list[tuple[str, str, list[str], tuple[str, .
     Returns (flavor_id, label, apt_packages, bin_names).
     """
     flavors: list[tuple[str, str, list[str], tuple[str, ...]]] = []
-    if which("picosurf") or Path("/usr/bin/picosurf").is_file():
+    if _picosurf_bin_present() or _picosurf_installed_dpkg_names():
         flavors.append(
             (
                 "picosurf",
                 "PicoSurf browser",
-                ["picosurf"],
+                ["pico-surf"],
                 ("picosurf",),
             )
         )
@@ -1934,7 +2198,24 @@ def _unlink_portable_bin(
 
 
 def _apt_remove_packages(pkgs: list[str]) -> bool:
-    if not pkgs or package_manager() != "apt":
+    if not pkgs:
+        return True
+    # Dedicated removers for apps whose apt id ≠ what users type
+    norm = {p.lower().replace("_", "-") for p in pkgs}
+    flat = {p.lower().replace("-", "").replace("_", "") for p in pkgs}
+    if flat & {"picosurf"} or norm & {"pico-surf"}:
+        result = uninstall_picosurf_app(purge=True)
+        print(f"  {result.message}")
+        return bool(result.ok)
+    if norm & {"brave", "brave-browser"}:
+        result = uninstall_brave_app(purge=True)
+        print(f"  {result.message}")
+        return bool(result.ok)
+    if norm & {"firefox", "firefox-esr"}:
+        result = uninstall_firefox_app(purge=True)
+        print(f"  {result.message}")
+        return bool(result.ok)
+    if package_manager() != "apt":
         return True
     from osagent.agent.app_installer import uninstall_app
 
@@ -1945,6 +2226,15 @@ def _apt_remove_packages(pkgs: list[str]) -> bool:
         on_progress=lambda m: print(f"  {m}", flush=True),
     )
     print(f"  {result.message}")
+    # Clean PicoSoul stubs for known apt bundles (LO / VLC / PDF / photo)
+    if any(p.startswith("libreoffice") for p in norm) or "office" in norm:
+        _cleanup_bundle_residuals("office")
+    elif "vlc" in norm:
+        _cleanup_bundle_residuals("media")
+    elif "evince" in norm:
+        _cleanup_bundle_residuals("pdf")
+    elif "eog" in norm:
+        _cleanup_bundle_residuals("photo")
     return bool(result.ok)
 
 
