@@ -34,6 +34,24 @@ _OFFICE_EXPAND: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# Friendly names users say → real Debian package ids (Bookworm / PicoSoul)
+_PKG_ALIASES: dict[str, tuple[str, ...]] = {
+    **_OFFICE_EXPAND,
+    "brave": ("brave-browser",),
+    "firefox": ("firefox-esr", "firefox"),
+    "pdf": ("evince",),
+    "pdf-viewer": ("evince",),
+    "photo": ("eog",),
+    "photos": ("eog",),
+    "image-viewer": ("eog",),
+    "media": ("vlc",),
+    "player": ("vlc",),
+    "video": ("vlc",),
+    # PicoSurf .deb Package: pico-surf (also try legacy ids)
+    "picosurf": ("pico-surf", "picosurf"),
+    "pico-surf": ("pico-surf", "picosurf"),
+}
+
 # Never rely on /var/log/apt on live USB (RO / ESTALE overlay handles).
 _APT_LOG_DIR = Path("/tmp/picosoul-apt-logs")
 _VAR_LOG_APT_BIND = Path("/tmp/picosoul-var-log-apt")
@@ -303,9 +321,10 @@ def expand_packages(packages: list[str] | tuple[str, ...]) -> list[str]:
         name = (raw or "").strip().lower()
         if not name:
             continue
-        group = _OFFICE_EXPAND.get(name)
+        group = _PKG_ALIASES.get(name) or _OFFICE_EXPAND.get(name)
         names = list(group) if group else [name]
         for n in names:
+            n = n.strip().lower()
             if not _SAFE_PKG.match(n):
                 continue
             if n not in seen:
@@ -323,6 +342,43 @@ def _pkg_installed(name: str) -> bool:
         return code == 0 and "install ok installed" in (out or "")
     except OSError:
         return False
+
+
+def pkg_installed(name: str) -> bool:
+    """Public: True when dpkg reports install ok installed."""
+    return _pkg_installed(name)
+
+
+def filter_installed_packages(packages: list[str] | tuple[str, ...]) -> list[str]:
+    """Keep only packages that are currently installed."""
+    return [p for p in expand_packages(list(packages)) if _pkg_installed(p)]
+
+
+def is_missing_package_error(text: str) -> bool:
+    """True when apt failed because the package name is unknown / not installed."""
+    blob = (text or "").lower()
+    if any(
+        s in blob
+        for s in (
+            "temporary failure resolving",
+            "could not resolve",
+            "network is unreachable",
+            "failed to fetch",
+            "connection failed",
+        )
+    ):
+        return False
+    return any(
+        s in blob
+        for s in (
+            "unable to locate package",
+            "has no installation candidate",
+            "couldn't find any package",
+            "is not installed, so not removed",
+            "is not installed, so not purged",
+            "is not installed",
+        )
+    )
 
 
 def diagnose() -> list[str]:
