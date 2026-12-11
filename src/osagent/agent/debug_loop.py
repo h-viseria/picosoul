@@ -97,6 +97,18 @@ def classify_error(text: str, *, diagnosis: list[str] | None = None) -> str:
         )
     ):
         return "dpkg_broken"
+    # Wrong / unknown package name is NOT a network failure (was causing debug[1..10])
+    if any(
+        s in blob
+        for s in (
+            "unable to locate package",
+            "has no installation candidate",
+            "couldn't find any package",
+            "is not installed, so not removed",
+            "is not installed, so not purged",
+        )
+    ):
+        return "missing_package"
     if any(
         s in blob
         for s in (
@@ -105,7 +117,6 @@ def classify_error(text: str, *, diagnosis: list[str] | None = None) -> str:
             "network is unreachable",
             "failed to fetch",
             "connection failed",
-            "unable to locate package",
         )
     ):
         return "network"
@@ -231,6 +242,8 @@ _DEFAULT_REPAIRS: dict[str, list[str]] = {
         "apt_clean",
     ],
     "network": ["network_ping", "apt_update", "wait_locks"],
+    # No useful repairs — wrong name / already gone (caller should fail fast)
+    "missing_package": [],
     "unknown": [
         "fix_stale_apt_logs",
         "dpkg_configure",
@@ -305,6 +318,24 @@ def run_debug_loop(
     steps.append(obs)
     if on_step:
         on_step(obs)
+
+    # Wrong package name / already absent — do not burn debug[1]…debug[10]
+    if error_class == "missing_package" or not plan:
+        return DebugReport(
+            ok=False,
+            message=(
+                last_msg
+                if error_class != "missing_package"
+                else (
+                    "Package not found or not installed — "
+                    "check the name (e.g. brave→brave-browser, picosurf→pico-surf)."
+                )
+            ),
+            steps=steps,
+            repairs_applied=repairs_applied,
+            error_class=error_class,
+            data=last_data,
+        )
 
     repair_idx = 0
     for n in range(1, max_steps + 1):
