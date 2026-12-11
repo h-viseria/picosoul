@@ -17,6 +17,7 @@ from osagent.settings.core import (
     get_snapshot,
     set_default_app,
     set_llm,
+    set_telegram,
     set_wallpaper,
 )
 
@@ -71,6 +72,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/api/llm":
             return self._json(200, set_llm(body))
+        if path == "/api/telegram":
+            return self._json(200, set_telegram(body))
         if path == "/api/defaults":
             return self._json(
                 200,
