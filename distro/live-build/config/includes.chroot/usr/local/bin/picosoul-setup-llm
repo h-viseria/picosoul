@@ -22,10 +22,48 @@ echo ""
 
 mode=$(ask "1) Local model (llama.cpp on this PC)
 2) Cloud API (Google / Groq / OpenRouter / OpenAI)
-Choose [1/2]: ")
+3) Anthropic Claude
+Choose [1/2/3]: ")
 mode=$(printf '%s' "$mode" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 
 case "$mode" in
+  3|anthropic|claude|a|A)
+    echo ""
+    echo "Anthropic Claude models:"
+    echo "  1) Claude Sonnet 4.5  [recommended]"
+    echo "  2) Claude Sonnet 4"
+    echo "  3) Claude Opus 4.1"
+    echo "  4) Claude Haiku 4.5"
+    pick=$(ask "Choose [1-4]: ")
+    pick=$(printf '%s' "$pick" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    case "$pick" in
+      2) model="claude-sonnet-4-0" ;;
+      3) model="claude-opus-4-1" ;;
+      4) model="claude-haiku-4-5" ;;
+      *) model="claude-sonnet-4-5" ;;
+    esac
+    key=$(ask "Paste Anthropic API key (console.anthropic.com): ")
+    key=$(printf '%s' "$key" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    if [ -z "$key" ]; then
+      echo "Need an Anthropic API key." >&2
+      exit 1
+    fi
+    cat >"$OUT" <<EOF
+# Written by picosoul-setup-llm
+[llm]
+provider = "anthropic"
+
+[llm.anthropic]
+base_url = "https://api.anthropic.com"
+model = "$model"
+api_key = "$key"
+api_key_env = "ANTHROPIC_API_KEY"
+api_version = "2023-06-01"
+EOF
+    echo ""
+    echo "OK: Anthropic Claude configured ($model)."
+    echo "Restart the agent (close the PicoSoul terminal and reopen)."
+    ;;
   2|cloud|api|c|C)
     echo ""
     echo "Cloud providers:"
