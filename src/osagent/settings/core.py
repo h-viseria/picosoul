@@ -82,6 +82,30 @@ LLM_CLOUD_PRESETS: list[dict[str, str]] = [
     },
 ]
 
+# Native Anthropic Messages API (not OpenAI-compatible)
+LLM_ANTHROPIC_PRESETS: list[dict[str, str]] = [
+    {
+        "id": "claude-sonnet-4-5",
+        "label": "Claude Sonnet 4.5",
+        "model": "claude-sonnet-4-5",
+    },
+    {
+        "id": "claude-sonnet-4-0",
+        "label": "Claude Sonnet 4",
+        "model": "claude-sonnet-4-0",
+    },
+    {
+        "id": "claude-opus-4-1",
+        "label": "Claude Opus 4.1",
+        "model": "claude-opus-4-1",
+    },
+    {
+        "id": "claude-haiku-4-5",
+        "label": "Claude Haiku 4.5",
+        "model": "claude-haiku-4-5",
+    },
+]
+
 
 def _state() -> Path:
     return writable_state_dir()
@@ -145,6 +169,7 @@ def get_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
         )
 
     api_key = cfg.llm.api.api_key or ""
+    ant_key = cfg.llm.anthropic.api_key or ""
     wall = _wallpaper_path()
     stock = Path("/usr/share/picosoul/wallpaper.png")
     return {
@@ -166,8 +191,17 @@ def get_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
                 "api_key_set": bool(api_key.strip()),
                 "api_key_env": cfg.llm.api.api_key_env,
             },
+            "anthropic": {
+                "base_url": cfg.llm.anthropic.base_url,
+                "model": cfg.llm.anthropic.model,
+                "api_key": ant_key if reveal_secrets else _mask_secret(ant_key),
+                "api_key_set": bool(ant_key.strip()),
+                "api_key_env": cfg.llm.anthropic.api_key_env,
+                "api_version": cfg.llm.anthropic.api_version,
+            },
             "local_presets": LLM_LOCAL_PRESETS,
             "cloud_presets": LLM_CLOUD_PRESETS,
+            "anthropic_presets": LLM_ANTHROPIC_PRESETS,
         },
         "defaults": {"categories": categories, "path": str(_state() / "default_apps.json")},
         "desktop": {
@@ -244,6 +278,54 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
         return {
             "ok": True,
             "message": f"Cloud LLM saved ({model}). Restart the agent to apply.",
+            "path": str(out),
+        }
+
+    if provider in {"anthropic", "claude"}:
+        preset_id = str(payload.get("preset") or "").strip()
+        model = str(payload.get("model") or "").strip()
+        key = str(payload.get("api_key") or "").strip()
+        base = str(payload.get("base_url") or "").strip() or "https://api.anthropic.com"
+        for p in LLM_ANTHROPIC_PRESETS:
+            if p["id"] == preset_id:
+                model = model or p["model"]
+                break
+        if not model:
+            model = LLM_ANTHROPIC_PRESETS[0]["model"]
+        if not key or "…" in key or key.startswith("••••"):
+            try:
+                from osagent.config import load_config
+
+                existing = load_config().llm.anthropic.api_key.strip()
+                if existing:
+                    key = existing
+            except Exception:
+                pass
+        if not key:
+            return {
+                "ok": False,
+                "message": "Need an Anthropic API key (console.anthropic.com).",
+            }
+        # Escape quotes in key/model for TOML strings
+        def _tq(s: str) -> str:
+            return s.replace("\\", "\\\\").replace('"', '\\"')
+
+        text = (
+            "# Written by PicoSoul Settings\n"
+            "[llm]\n"
+            'provider = "anthropic"\n'
+            "\n"
+            "[llm.anthropic]\n"
+            f'base_url = "{_tq(base.rstrip("/"))}"\n'
+            f'model = "{_tq(model)}"\n'
+            f'api_key = "{_tq(key)}"\n'
+            'api_key_env = "ANTHROPIC_API_KEY"\n'
+            'api_version = "2023-06-01"\n'
+        )
+        out.write_text(text, encoding="utf-8")
+        return {
+            "ok": True,
+            "message": f"Anthropic Claude saved ({model}). Restart the agent to apply.",
             "path": str(out),
         }
 
