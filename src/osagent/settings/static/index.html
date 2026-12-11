@@ -20,6 +20,7 @@
         <button type="button" class="nav-item active" data-section="llm">LLM</button>
         <button type="button" class="nav-item" data-section="apps">Default apps</button>
         <button type="button" class="nav-item" data-section="desktop">Desktop</button>
+        <button type="button" class="nav-item" data-section="telegram">Telegram</button>
         <button type="button" class="nav-item" data-section="system">System</button>
       </nav>
       <p class="nav-foot">Saved under persistence · agent + MCP share this backend</p>
@@ -89,6 +90,31 @@
             <button type="button" class="btn" id="wall-solid">Solid blue only</button>
           </div>
           <p class="hint" id="wall-current"></p>
+        </div>
+      </section>
+
+      <section id="sec-telegram" class="panel">
+        <p class="lead">Optional: DM the bot to run agent commands (install, find, LLM tasks). Allowlisted users only.</p>
+        <div class="card">
+          <label class="field row-check">
+            <input id="tg-enabled" type="checkbox" />
+            <span>Enable Telegram channel</span>
+          </label>
+          <label class="field">
+            <span>Bot token (@BotFather)</span>
+            <input id="tg-token" type="password" autocomplete="off" placeholder="123456:ABC…" />
+          </label>
+          <label class="field">
+            <span>Allow from (numeric user IDs, comma-separated)</span>
+            <input id="tg-allow" type="text" placeholder="e.g. 123456789" />
+          </label>
+          <label class="field row-check">
+            <input id="tg-destructive" type="checkbox" />
+            <span>Allow destructive tools (purge/remove) from Telegram</span>
+          </label>
+          <p class="hint" id="tg-hint"></p>
+          <p class="hint" id="tg-status"></p>
+          <button type="button" class="btn primary" id="tg-save">Save Telegram</button>
         </div>
       </section>
 
