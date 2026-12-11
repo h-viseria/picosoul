@@ -1,0 +1,66 @@
+#!/bin/sh
+# Remount picosoul-payload.squashfs at /run/picosoul/payload without a full reboot.
+# Use after replacing the squashfs on disk (or: picosoul-agent --reload-payload).
+set -eu
+
+PAYLOAD_NAME="picosoul-payload.squashfs"
+PAYLOAD_DIR="${PICOSOUL_PAYLOAD_DIR:-/var/lib/picosoul/payload}"
+PAYLOAD_FILE="${PAYLOAD_DIR}/${PAYLOAD_NAME}"
+MOUNT_POINT="${PICOSOUL_PAYLOAD_MOUNT:-/run/picosoul/payload}"
+STAMP="${PAYLOAD_DIR}/.mounted-sha256"
+
+log() { printf '[picosoul-reload-payload] %s\n' "$*"; }
+
+if [ ! -f "$PAYLOAD_FILE" ]; then
+  # Fall back to first USB copy
+  for root in /media /mnt /run/media; do
+    [ -d "$root" ] || continue
+    hit="$(find "$root" -maxdepth 5 -type f -name "$PAYLOAD_NAME" 2>/dev/null | head -1 || true)"
+    [ -n "$hit" ] && PAYLOAD_FILE="$hit" && break
+  done
+fi
+
+if [ ! -f "$PAYLOAD_FILE" ]; then
+  log "ERROR: no $PAYLOAD_NAME found under $PAYLOAD_DIR or USB"
+  exit 1
+fi
+
+run() {
+  if command -v sudo >/dev/null 2>&1; then
+    sudo "$@"
+  else
+    "$@"
+  fi
+}
+
+log "sync…"
+sync 2>/dev/null || true
+
+log "unmount $MOUNT_POINT (lazy if busy)…"
+run mkdir -p "$MOUNT_POINT"
+# Prefer clean umount; fall back to lazy so open agent FDs do not block
+if ! run umount "$MOUNT_POINT" 2>/dev/null; then
+  run umount -l "$MOUNT_POINT" 2>/dev/null || true
+fi
+
+log "mount $PAYLOAD_FILE → $MOUNT_POINT"
+run mount -t squashfs -o loop,ro "$PAYLOAD_FILE" "$MOUNT_POINT" || {
+  log "ERROR: mount failed"
+  exit 1
+}
+
+if [ ! -d "${MOUNT_POINT}/opt/picosoul/src/osagent" ]; then
+  log "ERROR: mount looks empty / wrong layout"
+  exit 1
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum "$PAYLOAD_FILE" | awk '{print $1}' >"$STAMP" 2>/dev/null || \
+    run sh -c "sha256sum '$PAYLOAD_FILE' | awk '{print \$1}' >'$STAMP'" || true
+fi
+
+ver="$(cat "${MOUNT_POINT}/opt/picosoul/VERSION" 2>/dev/null || echo unknown)"
+log "ready — payload version $ver"
+log "Restart the agent (close this terminal and open PicoSoul again) to load new Python code."
+log "Full OS reboot is not required."
+exit 0
