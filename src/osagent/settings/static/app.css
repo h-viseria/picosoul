@@ -116,6 +116,13 @@ html, body {
 .hint { color: var(--muted); font-size: 0.82rem; margin: 0.25rem 0 0.75rem; }
 .hidden { display: none !important; }
 .row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.row-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.55rem;
+}
+.row-check input { width: auto; }
 
 .btn {
   border: 1px solid var(--line);
