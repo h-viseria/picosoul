@@ -22,7 +22,13 @@ function showSection(id) {
   const btn = document.querySelector('.nav-item[data-section="' + id + '"]');
   if (panel) panel.classList.add("active");
   if (btn) btn.classList.add("active");
-  const titles = { llm: "LLM", apps: "Default apps", desktop: "Desktop", system: "System" };
+  const titles = {
+    llm: "LLM",
+    apps: "Default apps",
+    desktop: "Desktop",
+    telegram: "Telegram",
+    system: "System",
+  };
   $("#section-title").textContent = titles[id] || id;
 }
 
@@ -119,6 +125,7 @@ function fillSystem(s) {
     "State dir:     " + s.system.state_dir,
     "Config local:  " + s.system.config_local,
     "Defaults JSON: " + s.defaults.path,
+    "Telegram JSON: " + ((s.telegram && s.telegram.path) || ""),
     "",
     s.system.persistence_hint,
     "",
@@ -127,11 +134,29 @@ function fillSystem(s) {
   ].join("\n");
 }
 
+function fillTelegram(s) {
+  const tg = s.telegram || {};
+  $("#tg-enabled").checked = !!tg.enabled;
+  $("#tg-destructive").checked = !!tg.allow_destructive;
+  $("#tg-allow").value = (tg.allow_from || []).join(", ");
+  $("#tg-token").value = "";
+  $("#tg-token").placeholder = tg.bot_token_set
+    ? "Token set (" + (tg.bot_token || "••••") + ") — leave blank to keep"
+    : "Paste bot token from @BotFather";
+  $("#tg-hint").textContent = tg.hint || "";
+  $("#tg-status").textContent = tg.ready
+    ? "Status: ready (agent will listen while running)."
+    : tg.enabled
+      ? "Status: enabled but not ready — check token + allow_from."
+      : "Status: disabled.";
+}
+
 async function reload() {
   snapshot = await api("/api/snapshot");
   fillLlm(snapshot);
   fillApps(snapshot);
   fillDesktop(snapshot);
+  fillTelegram(snapshot);
   fillSystem(snapshot);
 }
 
@@ -202,5 +227,27 @@ async function wallpaper(body) {
 $("#wall-set").addEventListener("click", () => wallpaper({ path: $("#wall-path").value }));
 $("#wall-brand").addEventListener("click", () => wallpaper({ path: "" }));
 $("#wall-solid").addEventListener("click", () => wallpaper({ solid_only: true }));
+
+$("#tg-save").addEventListener("click", async () => {
+  const body = {
+    enabled: $("#tg-enabled").checked,
+    allow_destructive: $("#tg-destructive").checked,
+    allow_from: $("#tg-allow").value,
+  };
+  const tok = $("#tg-token").value.trim();
+  if (tok) body.bot_token = tok;
+  setStatus("Saving Telegram…");
+  try {
+    const r = await api("/api/telegram", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    setStatus(r.message || "Saved", r.ok ? "ok" : "err");
+    await reload();
+  } catch (e) {
+    setStatus(String(e.message || e), "err");
+  }
+});
 
 reload().catch((e) => setStatus("Failed to load settings: " + e, "err"));
