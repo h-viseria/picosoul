@@ -1,7 +1,7 @@
 # PicoSoul Settings (HTML + MCP)
 
-Chrome-style settings UI for LLM, default apps, and desktop. Lives in the
-**payload** (not the thin ISO). Values persist under `/var/lib/picosoul/`.
+Chrome-style settings UI for LLM, default apps, desktop, and optional Telegram.
+Lives in the **payload** (not the thin ISO). Values persist under `/var/lib/picosoul/`.
 
 ## Open the UI
 
@@ -32,7 +32,17 @@ python3 -m osagent.settings --mcp
 ```
 
 Tools: `settings_get`, `settings_set_llm`, `settings_set_default_app`,
-`settings_apply_defaults`, `settings_set_wallpaper`, `settings_open_ui`.
+`settings_apply_defaults`, `settings_set_wallpaper`, `settings_open_ui`,
+`settings_set_telegram`.
+
+## Telegram (optional)
+
+Settings → **Telegram**: enable, paste `@BotFather` token, add your **numeric**
+user id(s) to allow-from. Config: `/var/lib/picosoul/telegram.json`.
+
+While `picosoul-agent` is running, allowlisted DMs are handled like local chat
+(intents without LLM; free-form needs a model/API). Destructive tools stay off
+unless you enable that checkbox.
 
 ## Agent tools
 
