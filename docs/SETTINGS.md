@@ -3,6 +3,8 @@
 Chrome-style settings UI for LLM, default apps, desktop, and optional Telegram.
 Lives in the **payload** (not the thin ISO). Values persist under `/var/lib/picosoul/`.
 
+**LLM modes:** local GGUF · OpenAI-compatible cloud (OpenAI / Gemini / Groq / OpenRouter) · **Anthropic Claude**.
+
 ## Open the UI
 
 - Desktop icon: **Settings** (also **LLM setup** / **Default apps**)
