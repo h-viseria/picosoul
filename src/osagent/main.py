@@ -305,6 +305,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         agent_lock = threading.Lock()
         voice: VoiceSession | None = None
+        telegram = None
         if cfg.voice.enabled:
             voice = VoiceSession(
                 model_path=cfg.voice.model_path,
@@ -313,21 +314,21 @@ def main(argv: list[str] | None = None) -> int:
                 device=cfg.voice.device,
             )
 
-        def _activate_llm_now() -> str:
+        def _activate_llm_now(*, interactive: bool = True) -> str:
             """Download/configure model and hot-swap provider on the agent."""
             nonlocal provider
             if cfg.llm.provider == "local":
                 if model_available(cfg.llm.local.model_path):
                     print("Model file already present — starting local provider…")
                 else:
-                    ok = ensure_local_model(cfg, auto_yes=False)
+                    ok = ensure_local_model(cfg, auto_yes=not interactive)
                     if not ok:
                         return (
                             "Model not downloaded. Intent commands still work. "
                             "Retry with 'download model' or use Desktop → LLM setup."
                         )
             if isinstance(provider, DeferredLLMProvider):
-                if not provider.try_activate(interactive=True):
+                if not provider.try_activate(interactive=interactive):
                     return (
                         "Could not start LLM. Intent commands still work. "
                         f"({provider.describe()})"
@@ -336,12 +337,63 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 from osagent.providers.factory import create_provider_now
 
-                fresh = create_provider_now(cfg, interactive=True)
+                fresh = create_provider_now(cfg, interactive=interactive)
                 if fresh is None:
                     return "Could not start LLM. Intent commands still work."
                 provider = fresh
             agent.provider = provider
             return f"LLM ready: {provider.describe()}"
+
+        # Optional Telegram DM channel (Settings → Telegram)
+        try:
+            from osagent.telegram_channel import (
+                TelegramBridge,
+                load_telegram_config,
+                make_telegram_ask,
+            )
+
+            def _telegram_handle(text: str) -> str:
+                tg_cfg = load_telegram_config()
+                prev_ask = agent._confirm_ask
+                agent._confirm_ask = make_telegram_ask(
+                    allow_destructive=bool(tg_cfg.allow_destructive)
+                )
+                try:
+                    with agent_lock:
+                        low = text.strip().lower()
+                        if low in {
+                            "download model",
+                            "download llm",
+                            "setup llm",
+                            "setup model",
+                            "enable llm",
+                            "enable model",
+                        }:
+                            # Non-interactive: don't block on TTY prompts from Telegram
+                            return _activate_llm_now(interactive=False)
+                        return agent.handle_user(text)
+                finally:
+                    agent._confirm_ask = prev_ask
+
+            telegram = TelegramBridge(
+                on_message=_telegram_handle,
+                on_log=lambda m: print(f"  [{m}]", flush=True),
+            )
+            if telegram.start():
+                print(
+                    "Telegram: listening for allowlisted DMs "
+                    "(toggle in Settings → Telegram)."
+                )
+            else:
+                tg0 = load_telegram_config()
+                if tg0.enabled:
+                    print(
+                        "Telegram: enabled but not ready "
+                        "(token + allow_from required) — check Settings."
+                    )
+        except Exception as exc:  # noqa: BLE001
+            print(f"Telegram: not started ({exc})")
+            telegram = None
 
         def _run_utterance(text: str, *, source: str) -> None:
             prefix = f"[{source}] " if source else ""
@@ -434,6 +486,11 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             if voice is not None and voice.running:
                 voice.stop()
+            if telegram is not None:
+                try:
+                    telegram.stop()
+                except Exception:
+                    pass
         return 0
     finally:
         if isinstance(provider, DeferredLLMProvider):
