@@ -597,16 +597,34 @@ def _split_packages(raw: str) -> list[str] | ToolResult:
     return parts
 
 
-def _partition_picosurf(pkgs: list[str]) -> tuple[bool, list[str]]:
-    """Return (wants_picosurf, remaining_apt_packages)."""
-    want = False
+def _partition_special_apps(
+    pkgs: list[str],
+) -> tuple[set[str], list[str]]:
+    """
+    Split user package tokens into special removers vs plain apt.
+
+    Special ids: picosurf, brave, firefox (friendly names / non-apt indexes).
+    """
+    special: set[str] = set()
     rest: list[str] = []
     for p in pkgs:
-        if p.lower().replace("-", "").replace("_", "") == "picosurf":
-            want = True
+        key = p.lower().replace("_", "-")
+        flat = key.replace("-", "")
+        if flat == "picosurf" or key == "pico-surf":
+            special.add("picosurf")
+        elif key in {"brave", "brave-browser"}:
+            special.add("brave")
+        elif key in {"firefox", "firefox-esr"}:
+            special.add("firefox")
         else:
             rest.append(p)
-    return want, rest
+    return special, rest
+
+
+def _partition_picosurf(pkgs: list[str]) -> tuple[bool, list[str]]:
+    """Return (wants_picosurf, remaining_apt_packages)."""
+    special, rest = _partition_special_apps(pkgs)
+    return "picosurf" in special, rest
 
 
 def _apt_prefix() -> list[str]:
@@ -805,17 +823,26 @@ def _pkg_install(args: dict) -> ToolResult:
     first = max(1, min(3, max_tries))
     debug_steps = max(3, min(10, max_tries))
 
-    want_ps, rest = _partition_picosurf(pkgs)
+    special, rest = _partition_special_apps(pkgs)
     parts: list[ToolResult] = []
-    if want_ps:
+    if "picosurf" in special:
         # GitHub .deb path — not in Debian apt indexes; OK with Brave already installed
         from osagent.first_run import install_picosurf_app
 
-        parts.append(install_picosurf_app(interactive=False))
-    if rest:
+        force = bool(args.get("force") or args.get("reinstall"))
+        parts.append(install_picosurf_app(interactive=False, force=force))
+    if "brave" in special:
+        from osagent.first_run import install_brave_app
+
+        parts.append(install_brave_app(interactive=False))
+    # firefox + remaining plain apt packages
+    apt_pkgs = list(rest)
+    if "firefox" in special:
+        apt_pkgs.append("firefox-esr")
+    if apt_pkgs:
         parts.append(
             install_app(
-                rest,
+                apt_pkgs,
                 max_tries=first,
                 max_debug_steps=debug_steps,
                 update_first=bool(update_first),
@@ -837,14 +864,22 @@ def _pkg_remove(args: dict) -> ToolResult:
     if isinstance(pkgs, ToolResult):
         return pkgs
     from osagent.agent.app_installer import uninstall_app
+    from osagent.first_run import (
+        uninstall_brave_app,
+        uninstall_firefox_app,
+        uninstall_picosurf_app,
+        _cleanup_bundle_residuals,
+    )
 
     purge = bool(args.get("purge"))
-    want_ps, rest = _partition_picosurf(pkgs)
+    special, rest = _partition_special_apps(pkgs)
     parts: list[ToolResult] = []
-    if want_ps:
-        from osagent.first_run import uninstall_picosurf_app
-
+    if "picosurf" in special:
         parts.append(uninstall_picosurf_app(purge=purge))
+    if "brave" in special:
+        parts.append(uninstall_brave_app(purge=purge))
+    if "firefox" in special:
+        parts.append(uninstall_firefox_app(purge=purge))
     if rest:
         parts.append(
             uninstall_app(
@@ -854,6 +889,16 @@ def _pkg_remove(args: dict) -> ToolResult:
                 on_progress=lambda m: print(f"  {m}", flush=True),
             )
         )
+        # Desktop/portable cleanup for plain apt apps
+        low = {p.lower() for p in rest}
+        if any(p.startswith("libreoffice") or p == "office" for p in low):
+            _cleanup_bundle_residuals("office")
+        if "vlc" in low or "media" in low:
+            _cleanup_bundle_residuals("media")
+        if "evince" in low or "pdf" in low:
+            _cleanup_bundle_residuals("pdf")
+        if "eog" in low or "photo" in low or "photos" in low:
+            _cleanup_bundle_residuals("photo")
     if not parts:
         return ToolResult(ok=False, message="No packages specified")
     if len(parts) == 1:
