@@ -10,9 +10,10 @@ from typing import Any
 from osagent import __version__
 from osagent.agent.loop import Agent
 from osagent.config import load_config
-from osagent.model_download import ensure_local_model
+from osagent.model_download import ensure_local_model, model_available
 from osagent.platform_info import platform_summary, resolve_platform
-from osagent.providers.factory import create_provider
+from osagent.providers.deferred import DeferredLLMProvider
+from osagent.providers.factory import create_provider_flexible
 from osagent.providers.local_llama import LocalLlamaProvider
 from osagent.tools.registry import build_registry
 from osagent.voice import VoiceSession, is_start_audio_command, is_stop_audio_command
@@ -57,6 +58,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--remove-apps",
         action="store_true",
         help="Interactive uninstall for Brave/LibreOffice/VLC/PDF/photo (no LLM)",
+    )
+    p.add_argument(
+        "--reload-payload",
+        action="store_true",
+        help="Remount picosoul-payload.squashfs and re-exec agent (no OS reboot)",
+    )
+    p.add_argument(
+        "--update-payload",
+        action="store_true",
+        help="Check/download newer payload, remount, restart agent (no OS reboot)",
     )
     p.add_argument(
         "--setup-defaults",
@@ -115,6 +126,26 @@ def main(argv: list[str] | None = None) -> int:
         run_uninstall_apps_setup(host=host)
         return 0
 
+    if args.reload_payload:
+        from osagent.payload_update import remount_payload, reexec_agent
+
+        if not remount_payload():
+            return 1
+        # Drop the flag so the restarted agent does not loop
+        rest = [
+            a
+            for a in (argv if argv is not None else sys.argv[1:])
+            if a != "--reload-payload"
+        ]
+        reexec_agent(rest)
+        return 0
+
+    if args.update_payload:
+        from osagent.payload_update import offer_payload_update
+
+        offer_payload_update(reexec=True)
+        return 0
+
     if args.sync_desktop_icons:
         from osagent.desktop_icons import sync_desktop_icons
 
@@ -157,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
                 offer_online_firmware_install(force=bool(args.first_run))
             else:
                 print_offline_driver_help()
-            # Optional: overwrite persistent squashfs; applies next boot
+            # Optional: overwrite persistent squashfs; remount + agent restart (no OS reboot)
             offer_payload_update()
         if not args.skip_first_run:
             run_first_run_setup(
@@ -182,48 +213,29 @@ def main(argv: list[str] | None = None) -> int:
             print(tr.message)
             return 0 if tr.ok else 1
 
-    if cfg.llm.provider == "local":
+    # Optional forced download (CLI flags only) — never block the session on decline
+    if cfg.llm.provider == "local" and (
+        args.download_model or args.force_download_model
+    ):
         ok = ensure_local_model(
             cfg,
             force_download=args.force_download_model,
-            auto_yes=args.download_model or args.force_download_model,
+            auto_yes=True,
         )
-        # Keep the session open on live/desktop: ask again instead of exiting
-        # after a declined download (default is No).
-        while not ok:
+        if not ok:
             print(
-                "No local model yet — chat needs a GGUF (or set llm.provider = \"api\").",
+                "Model download failed — continuing in intent-only mode.",
                 file=sys.stderr,
             )
-            if args.download_model or args.force_download_model or not sys.stdin.isatty():
-                print(
-                    "Cannot start local provider without a model. "
-                    "Use --download-model or accept the download prompt.",
-                    file=sys.stderr,
-                )
-                return 1
-            try:
-                again = input(
-                    "Download the recommended model now? [y/N] (q=quit): "
-                ).strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                print()
-                return 1
-            if again in {"q", "quit"}:
-                return 1
-            if again in {"y", "yes"}:
-                ok = ensure_local_model(cfg, auto_yes=True)
-            else:
-                print("OK — answer y when you want to download, or q to quit.")
 
-    provider: Any
-    try:
-        provider = create_provider(cfg)
-    except Exception as exc:  # noqa: BLE001
-        print(f"Failed to create LLM provider: {exc}", file=sys.stderr)
-        return 1
-
+    provider: Any = create_provider_flexible(cfg)
     print(f"llm: {provider.describe()}")
+    if isinstance(provider, DeferredLLMProvider):
+        print(
+            "Intent commands work now (install, find, disk, …). "
+            "LLM chat waits until a model/API is configured "
+            "(Desktop → LLM setup, or type 'download model')."
+        )
 
     # Persistent app/device inventory — build on first run, enrich afterward
     if getattr(cfg.agent, "inventory_on_startup", True):
@@ -268,6 +280,14 @@ def main(argv: list[str] | None = None) -> int:
 
     agent = Agent(cfg, provider, tools, host.value)
 
+    # Reap stuck Settings / LLM setup / PicoSurf background copies
+    try:
+        from osagent.helper_watchdog import start_helper_watchdog
+
+        start_helper_watchdog(interval_sec=40.0)
+    except Exception as exc:  # noqa: BLE001
+        print(f"helper-watchdog: not started ({exc})")
+
     try:
         if args.once is not None:
             print(agent.handle_user(args.once))
@@ -279,9 +299,10 @@ def main(argv: list[str] | None = None) -> int:
 
         print(
             "Type a command (or 'quit'). "
+            "Intent actions work without an LLM. "
             "Voice: 'start audio' / 'stop audio' "
             "(payload: vosk+sounddevice; apt: libportaudio2)."
-            )
+        )
         agent_lock = threading.Lock()
         voice: VoiceSession | None = None
         if cfg.voice.enabled:
@@ -292,10 +313,58 @@ def main(argv: list[str] | None = None) -> int:
                 device=cfg.voice.device,
             )
 
+        def _activate_llm_now() -> str:
+            """Download/configure model and hot-swap provider on the agent."""
+            nonlocal provider
+            if cfg.llm.provider == "local":
+                if model_available(cfg.llm.local.model_path):
+                    print("Model file already present — starting local provider…")
+                else:
+                    ok = ensure_local_model(cfg, auto_yes=False)
+                    if not ok:
+                        return (
+                            "Model not downloaded. Intent commands still work. "
+                            "Retry with 'download model' or use Desktop → LLM setup."
+                        )
+            if isinstance(provider, DeferredLLMProvider):
+                if not provider.try_activate(interactive=True):
+                    return (
+                        "Could not start LLM. Intent commands still work. "
+                        f"({provider.describe()})"
+                    )
+                provider = provider.inner or provider
+            else:
+                from osagent.providers.factory import create_provider_now
+
+                fresh = create_provider_now(cfg, interactive=True)
+                if fresh is None:
+                    return "Could not start LLM. Intent commands still work."
+                provider = fresh
+            agent.provider = provider
+            return f"LLM ready: {provider.describe()}"
+
         def _run_utterance(text: str, *, source: str) -> None:
             prefix = f"[{source}] " if source else ""
             if source == "voice":
                 print(f"\n{prefix}{text}")
+            low = text.strip().lower()
+            if low in {
+                "download model",
+                "download llm",
+                "setup llm",
+                "setup model",
+                "enable llm",
+                "enable model",
+            }:
+                try:
+                    with agent_lock:
+                        reply = _activate_llm_now()
+                    print(reply)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"Error: {exc}", file=sys.stderr)
+                if source == "voice" and voice and voice.running:
+                    print("> ", end="", flush=True)
+                return
             try:
                 with agent_lock:
                     reply = agent.handle_user(text)
@@ -367,7 +436,9 @@ def main(argv: list[str] | None = None) -> int:
                 voice.stop()
         return 0
     finally:
-        if isinstance(provider, LocalLlamaProvider):
+        if isinstance(provider, DeferredLLMProvider):
+            provider.shutdown()
+        elif isinstance(provider, LocalLlamaProvider):
             provider.shutdown()
 
 
