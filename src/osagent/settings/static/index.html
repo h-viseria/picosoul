@@ -33,13 +33,14 @@
       </header>
 
       <section id="sec-llm" class="panel active">
-        <p class="lead">Choose a local GGUF model or a free/cloud API. Restart the agent after saving.</p>
+        <p class="lead">Choose a local GGUF, OpenAI-compatible cloud API, or Anthropic Claude. Restart the agent after saving.</p>
         <div class="card">
           <label class="field">
             <span>Mode</span>
             <select id="llm-provider">
               <option value="local">Local model (llama.cpp)</option>
-              <option value="api">Cloud API</option>
+              <option value="api">Cloud API (OpenAI / Gemini / Groq / …)</option>
+              <option value="anthropic">Anthropic Claude</option>
             </select>
           </label>
           <div id="llm-local-fields">
@@ -66,6 +67,21 @@
               <span>Model id</span>
               <input id="llm-model" type="text" />
             </label>
+          </div>
+          <div id="llm-anthropic-fields" class="hidden">
+            <label class="field">
+              <span>Claude model</span>
+              <select id="llm-anthropic-preset"></select>
+            </label>
+            <label class="field">
+              <span>Anthropic API key</span>
+              <input id="llm-anthropic-key" type="password" autocomplete="off" placeholder="sk-ant-…" />
+            </label>
+            <label class="field">
+              <span>Model id (override)</span>
+              <input id="llm-anthropic-model" type="text" placeholder="claude-sonnet-4-5" />
+            </label>
+            <p class="hint">Uses the Anthropic Messages API (console.anthropic.com), not OpenAI-compatible endpoints.</p>
           </div>
           <button type="button" class="btn primary" id="llm-save">Save LLM</button>
         </div>
