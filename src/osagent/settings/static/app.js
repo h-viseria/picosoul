@@ -34,7 +34,11 @@ function showSection(id) {
 
 function fillLlm(s) {
   const llm = s.llm;
-  $("#llm-provider").value = llm.provider === "api" ? "api" : "local";
+  const prov = (llm.provider || "local").toLowerCase();
+  if (prov === "api" || prov === "cloud") $("#llm-provider").value = "api";
+  else if (prov === "anthropic" || prov === "claude") $("#llm-provider").value = "anthropic";
+  else $("#llm-provider").value = "local";
+
   const localSel = $("#llm-local-preset");
   localSel.innerHTML = "";
   (llm.local_presets || []).forEach((p) => {
@@ -61,14 +65,33 @@ function fillLlm(s) {
   if (cloudMatch) cloudSel.value = cloudMatch.id;
   $("#llm-base-url").value = llm.api.base_url || "";
   $("#llm-model").value = llm.api.model || "";
+  $("#llm-api-key").value = "";
   $("#llm-api-key").placeholder = llm.api.api_key_set ? "Key set (" + llm.api.api_key + ") — leave blank to keep" : "Paste key";
+
+  const ant = llm.anthropic || {};
+  const antSel = $("#llm-anthropic-preset");
+  antSel.innerHTML = "";
+  (llm.anthropic_presets || []).forEach((p) => {
+    const o = document.createElement("option");
+    o.value = p.id;
+    o.textContent = p.label;
+    antSel.appendChild(o);
+  });
+  const antMatch = (llm.anthropic_presets || []).find((p) => p.model === ant.model || p.id === ant.model);
+  if (antMatch) antSel.value = antMatch.id;
+  $("#llm-anthropic-model").value = ant.model || "";
+  $("#llm-anthropic-key").value = "";
+  $("#llm-anthropic-key").placeholder = ant.api_key_set
+    ? "Key set (" + (ant.api_key || "••••") + ") — leave blank to keep"
+    : "Paste Anthropic API key";
   toggleLlmFields();
 }
 
 function toggleLlmFields() {
-  const api = $("#llm-provider").value === "api";
-  $("#llm-local-fields").classList.toggle("hidden", api);
-  $("#llm-api-fields").classList.toggle("hidden", !api);
+  const mode = $("#llm-provider").value;
+  $("#llm-local-fields").classList.toggle("hidden", mode !== "local");
+  $("#llm-api-fields").classList.toggle("hidden", mode !== "api");
+  $("#llm-anthropic-fields").classList.toggle("hidden", mode !== "anthropic");
 }
 
 function fillApps(s) {
@@ -173,6 +196,11 @@ $("#llm-cloud-preset").addEventListener("change", () => {
     $("#llm-model").value = p.model;
   }
 });
+$("#llm-anthropic-preset").addEventListener("change", () => {
+  const id = $("#llm-anthropic-preset").value;
+  const p = (snapshot.llm.anthropic_presets || []).find((x) => x.id === id);
+  if (p) $("#llm-anthropic-model").value = p.model;
+});
 
 $("#llm-save").addEventListener("click", async () => {
   const provider = $("#llm-provider").value;
@@ -182,6 +210,10 @@ $("#llm-save").addEventListener("click", async () => {
     body.api_key = $("#llm-api-key").value;
     body.base_url = $("#llm-base-url").value;
     body.model = $("#llm-model").value;
+  } else if (provider === "anthropic") {
+    body.preset = $("#llm-anthropic-preset").value;
+    body.api_key = $("#llm-anthropic-key").value;
+    body.model = $("#llm-anthropic-model").value;
   } else {
     body.preset = $("#llm-local-preset").value;
   }
