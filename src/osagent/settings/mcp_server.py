@@ -31,8 +31,10 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "settings_set_llm",
         "description": (
-            "Configure LLM. provider=local|api. For local: preset=qwen25-1.5b|qwen25-0.5b|"
-            "llama32-1b|qwen35-4b. For api: preset=gemini|groq|openrouter|openai + api_key."
+            "Configure LLM. provider=local|api|anthropic. "
+            "Local presets: qwen25-1.5b|qwen25-0.5b|llama32-1b|qwen35-4b. "
+            "API presets: gemini|groq|openrouter|openai + api_key. "
+            "Anthropic: preset=claude-sonnet-4-5|… + api_key (Messages API)."
         ),
         "inputSchema": {
             "type": "object",
