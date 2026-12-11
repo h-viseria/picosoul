@@ -45,16 +45,45 @@ online() {
   return 1
 }
 
+STAMP="${PAYLOAD_DIR}/.mounted-sha256"
+payload_sha() {
+  [ -f "$1" ] || return 1
+  sha256sum "$1" 2>/dev/null | awk '{print $1}'
+}
+
+needs_remount() {
+  # Remount when the on-disk squashfs changed since last mount (no full reboot).
+  [ -f "$PAYLOAD_FILE" ] || return 1
+  cur="$(payload_sha "$PAYLOAD_FILE" || true)"
+  [ -n "$cur" ] || return 1
+  if [ -f "$STAMP" ]; then
+    old="$(cat "$STAMP" 2>/dev/null || true)"
+    [ "$cur" = "$old" ] && return 1
+    log "persistent squashfs changed (stamp mismatch) — remounting"
+    return 0
+  fi
+  # No stamp yet: if mounted, still OK unless imports broken
+  return 1
+}
+
 if already_mounted; then
-  if payload_imports_ok; then
+  if needs_remount; then
+    log "replacing live mount with newer $PAYLOAD_FILE"
+    if command -v sudo >/dev/null 2>&1; then
+      sudo umount "$MOUNT_POINT" 2>/dev/null || sudo umount -l "$MOUNT_POINT" 2>/dev/null || true
+    else
+      umount "$MOUNT_POINT" 2>/dev/null || umount -l "$MOUNT_POINT" 2>/dev/null || true
+    fi
+  elif payload_imports_ok; then
     log "payload already mounted at $MOUNT_POINT"
     exit 0
-  fi
-  log "mounted payload cannot import httpx — remount/replace"
-  if command -v sudo >/dev/null 2>&1; then
-    sudo umount "$MOUNT_POINT" 2>/dev/null || true
   else
-    umount "$MOUNT_POINT" 2>/dev/null || true
+    log "mounted payload cannot import httpx — remount/replace"
+    if command -v sudo >/dev/null 2>&1; then
+      sudo umount "$MOUNT_POINT" 2>/dev/null || true
+    else
+      umount "$MOUNT_POINT" 2>/dev/null || true
+    fi
   fi
 fi
 
@@ -200,6 +229,11 @@ if ! payload_imports_ok; then
     ls -la "$AGENT_ROOT" "$AGENT_ROOT/vendor" 2>/dev/null | head -30 || true
     exit 1
   fi
+fi
+
+# Record which squashfs bytes are currently mounted (for hot-reload detection)
+if [ -f "$LOCAL" ] && command -v sha256sum >/dev/null 2>&1; then
+  payload_sha "$LOCAL" >"$STAMP" 2>/dev/null || true
 fi
 
 log "payload ready (version $(cat "$AGENT_ROOT/VERSION" 2>/dev/null || echo unknown))"
