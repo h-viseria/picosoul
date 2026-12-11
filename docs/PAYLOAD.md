@@ -22,10 +22,22 @@ The live USB is split into two artifacts:
 4. If missing and online → download from `iso-latest`, verify SHA256, save on persistence.
 5. Mount read-only at `/run/picosoul/payload` and start the agent.
 
-## Update (persistent overwrite)
+## Update (persistent overwrite — no full reboot)
 
 After Wi‑Fi, the agent asks **Check for PicoSoul payload update?**  
-If a newer `manifest.json` version exists, it downloads beside the old file, verifies SHA256, atomically replaces the persistent squashfs, then asks to reboot. The running mount is not replaced live.
+If a newer `manifest.json` version exists, it downloads beside the old file, verifies SHA256, atomically replaces the persistent squashfs, **remounts** `/run/picosoul/payload`, then asks to **restart the agent** (re-exec). A full OS reboot is not required.
+
+Manual remount / restart:
+
+```bash
+picosoul-reload-payload          # remount squashfs only
+picosoul-agent --reload-payload  # remount + restart agent
+picosoul-agent --update-payload  # check GitHub, download, remount, restart
+```
+
+`picosoul-bootstrap` also remounts automatically on next agent start when the on-disk squashfs SHA differs from the last mount stamp (`.mounted-sha256`).
+
+Note: Python keeps already-imported modules in memory — after a remount you must restart the agent process (close/reopen PicoSoul or `--reload-payload`). The desktop session itself does not need rebooting.
 
 ## Local / CI build
 
