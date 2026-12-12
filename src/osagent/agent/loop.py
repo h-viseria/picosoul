@@ -57,6 +57,7 @@ _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never wind
 - apt search/list/install/remove/update/upgradable → linux.packages.*
 - install/uninstall packages → linux.packages.install|remove (app installer + debug_loop on failure)
 - install/uninstall PicoSurf → linux.packages.install|remove packages=picosurf (GitHub .deb; dpkg name pico-surf; reinstall/force for latest; OK with Brave)
+- open my files / downloads / documents / photos → files.open_place (user $HOME layout; not /var/lib)
 - fix it / try again / still failing → retry last failed install/uninstall with debug_loop
 - service status/start/stop/restart/list/failed → linux.service.*
 - processes / top / kill → linux.process.* / linux.processes.top
