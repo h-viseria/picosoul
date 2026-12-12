@@ -30,6 +30,11 @@ if command -v picosoul-agent >/dev/null 2>&1; then
     -bg "#0D47A1" -fg "#FFFFFF" -e picosoul-agent &
 fi
 
+# Home folders + My Files before desktop icons
+if [ -x /usr/local/bin/picosoul-ensure-home ]; then
+  picosoul-ensure-home >/dev/null 2>&1 || true
+fi
+
 # Desktop icons via PCManFM (IceWM does not own icons)
 if command -v pcmanfm >/dev/null 2>&1; then
   mkdir -p "$HOME/.config/pcmanfm/default" 2>/dev/null || true
