@@ -170,6 +170,18 @@ CATALOG: tuple[DesktopApp, ...] = (
         categories="Network;WebBrowser;",
     ),
     DesktopApp(
+        id="my-files",
+        name="My Files",
+        bins=("pcmanfm", "xdg-open"),
+        system_desktops=(),
+        exec_cmd="pcmanfm %h",
+        icon="user-home",
+        categories="System;FileManager;Core;",
+        terminal=False,
+        comment="Home — Downloads, Documents, Photos, Videos, Personal",
+        always=True,
+    ),
+    DesktopApp(
         id="settings",
         name="Settings",
         bins=("picosoul-settings", "xterm"),
@@ -288,6 +300,7 @@ def _app_available(app: DesktopApp) -> bool:
             "llm-setup",
             "defaults-setup",
             "remove-apps",
+            "my-files",
         }
 
     # Prefer component .desktop (Writer vs Calc vs Impress)
@@ -407,6 +420,12 @@ def sync_desktop_icons(*, quiet: bool = False) -> list[Path]:
     """
     if os.name == "nt":
         return []
+    try:
+        from osagent.home_layout import ensure_home_layout
+
+        ensure_home_layout(quiet=True)
+    except Exception:
+        pass
     created: list[Path] = []
     for app in CATALOG:
         path = _install_one(app)
