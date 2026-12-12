@@ -781,7 +781,45 @@ def _match_linux_sysadmin(lower: str, *, raw: str = "") -> IntentMatch | None:
     ):
         return IntentMatch("linux.memory.status", {}, "memory status")
 
-    # Home folder (before generic system info)
+    # Open My Files / Downloads / … in the file manager (before path queries)
+    m = re.search(
+        r"\b(?:open|show|launch)\b.+\b(?:file\s*manager|my\s*files|files\s*app)\b|"
+        r"\b(?:open|show)\b.+\b(?P<place>downloads?|documents?|photos?|pictures?|"
+        r"videos?|movies?|personal|desktop|home\s+folder|my\s+home)\b|"
+        r"\b(?:go\s+to|open)\b\s+(?P<place2>downloads?|documents?|photos?|personal)\b",
+        lower,
+    )
+    if m and not re.search(r"\b(install|uninstall|remove|purge|apt)\b", lower):
+        raw_place = (m.groupdict().get("place") or m.groupdict().get("place2") or "home")
+        raw_place = raw_place.strip()
+        if re.search(r"file\s*manager|my\s*files|files\s*app|home", raw_place) or (
+            "file manager" in lower or "my files" in lower
+        ):
+            place = "home"
+        elif raw_place.startswith("download"):
+            place = "downloads"
+        elif raw_place.startswith("document"):
+            place = "documents"
+        elif raw_place.startswith("photo") or raw_place.startswith("picture"):
+            place = "photos"
+        elif raw_place.startswith("video") or raw_place.startswith("movie"):
+            place = "videos"
+        elif raw_place.startswith("personal"):
+            place = "personal"
+        elif raw_place.startswith("desktop"):
+            place = "desktop"
+        else:
+            place = "home"
+        # "open home folder" as path query uses linux.system.home when asking where —
+        # but "open my home" / file manager → open_place
+        if not re.search(r"\b(where|which|what|path)\b", lower):
+            return IntentMatch(
+                "files.open_place",
+                {"place": place},
+                f"open {place}",
+            )
+
+    # Home folder path (before generic system info)
     if re.search(
         r"\b(home\s+folder|home\s+directory|homedir|my\s+home)\b|"
         r"\bwhich\s+is\s+my\s+home\b|"
