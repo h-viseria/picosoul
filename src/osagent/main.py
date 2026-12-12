@@ -169,6 +169,14 @@ def main(argv: list[str] | None = None) -> int:
         from osagent.first_run import ensure_network_interactive, run_first_run_setup
         from osagent.platform_info import HostOS
 
+        if host == HostOS.LINUX:
+            try:
+                from osagent.home_layout import ensure_home_layout
+
+                ensure_home_layout(quiet=True)
+            except Exception:
+                pass
+
         if host == HostOS.LINUX and not args.skip_first_run:
             # Persistence first (may reboot); then drivers → Wi‑Fi → apps
             from osagent.drivers_setup import (
