@@ -41,7 +41,8 @@ _ROUTING_WINDOWS = """Routing hints (Windows):
 - reset/restore volume → windows.volume.reset
 - tell/show battery|uptime|disk|brightness|volume → matching status tool
 - CLI only: 'start audio' / 'stop audio' for Vosk (not a tool)
-- web search / site → web.open / web.search
+- live facts / prices / news / "what is the current…" → web.fetch (LLM answers from page text). Never curl/grep.
+- open site in browser → web.open; browser search UI → web.search
 - desktop app → app.launch; recent docs → files.open_recent
 - printers / display / bluetooth / volume / battery → windows.* tools
 - If no catalog tool fits → windows.powershell.run
@@ -49,6 +50,8 @@ _ROUTING_WINDOWS = """Routing hints (Windows):
 
 _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never windows.* tools):
 - Prefer catalog/intents over LLM for everyday admin (disk, packages, services, firewall, mounts, docker, health).
+- live facts / prices (gold, FX) / news / "what is the current…" → web.fetch {{"query":"…"}}. NEVER linux.shell.run curl/wget/grep for this.
+- open website in browser → web.open; open search page for user to read → web.search
 - system info / uptime / disk / memory / cpu → linux.system.* / linux.disk.free / files.disk_free / linux.memory.status
 - health / storage / memory / cpu reports → linux.system.health_report|storage_report|memory_report|cpu_report
 - battery → linux.battery.status; bluetooth → linux.bluetooth.list; printers → linux.printers.*
@@ -72,6 +75,9 @@ _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never wind
 - Destructive apt remove / kill / reboot / shutdown require confirmation.
 - Bare-metal PicoSoul has real audio/backlight; only WSL lacks host hardware passthrough.
 """
+
+# Tools whose result must be synthesized by the LLM (not dumped raw to the user).
+_SYNTH_FROM_TOOL = frozenset({"web.fetch"})
 
 _FORCE_TOOL_MSG = (
     "You claimed you would act but did not call a tool. "
@@ -422,6 +428,55 @@ class Agent:
             self._pending_install = pkgs
         self._pending_install_error = (tr.message or "")[:500]
 
+    def _rewrite_shell_scrape_to_fetch(
+        self, name: str, args: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]]:
+        """If the model tried curl|grep for live facts, switch to web.fetch."""
+        if name != "linux.shell.run":
+            return name, args
+        try:
+            from osagent.tools.shell_safe import is_web_fact_scrape
+        except Exception:
+            return name, args
+        command = str(args.get("command") or "")
+        rationale = str(args.get("rationale") or "").strip()
+        if not is_web_fact_scrape(command, rationale):
+            return name, args
+        query = rationale
+        if not query:
+            # Last user message is the natural query
+            for msg in reversed(self.messages):
+                if msg.role == "user" and (msg.content or "").strip():
+                    query = (msg.content or "").strip()
+                    break
+        query = query or "current web fact"
+        return "web.fetch", {"query": query}
+
+    def _synth_from_fetch(self, name: str, tr: Any, *, note: str) -> str | None:
+        """Always ask the LLM to answer from web.fetch text."""
+        if name not in _SYNTH_FROM_TOOL or not tr.ok:
+            return None
+        body = (tr.message or "")[:12000]
+        self.messages.append(
+            ChatMessage(
+                role="user",
+                content=(
+                    "Fetched web text (for your answer only — do not dump raw HTML):\n"
+                    f"{body}\n\n"
+                    "Answer the user's last question in one or two short sentences "
+                    "using this data. Include units/currency when relevant. "
+                    "If the text does not contain the answer, say you could not find it."
+                ),
+            )
+        )
+        follow = self.provider.chat(self.messages, tools=None)
+        reply = (follow.content or "").strip() or "Could not extract an answer from the page."
+        if looks_like_action_without_tool(reply) and "TOOL" not in reply:
+            # Prefer a short clip of fetch text over a fake tool claim
+            reply = body.split("\n\n", 1)[-1][:500]
+        self.messages.append(ChatMessage(role="assistant", content=reply))
+        return reply
+
     def _execute_tool(
         self,
         name: str,
@@ -429,6 +484,7 @@ class Agent:
         *,
         assistant_note: str | None = None,
     ) -> str:
+        name, args = self._rewrite_shell_scrape_to_fetch(name, args)
         run_kwargs: dict[str, Any] = {
             "confirm_destructive": self.cfg.agent.confirm_destructive,
         }
@@ -455,6 +511,10 @@ class Agent:
         self._maybe_learn(name, args, ok=bool(tr.ok))
         note = assistant_note or f"TOOL {name} {json.dumps(args)}"
         self.messages.append(ChatMessage(role="assistant", content=note))
+
+        synth = self._synth_from_fetch(name, tr, note=note)
+        if synth is not None:
+            return synth
 
         # Fast path (default): action already finished — don't wait on another LLM call
         if not getattr(self.cfg.agent, "narrate_tools", False):
@@ -506,6 +566,7 @@ class Agent:
         summary_bits: list[str] = []
         any_ok = False
         last_fail = ""
+        fetch_ok: Any = None
         for call in result.tool_calls:
             fn = call.get("function") or {}
             name = fn.get("name") or call.get("name") or ""
@@ -514,7 +575,10 @@ class Agent:
                 args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
             except json.JSONDecodeError:
                 args = {}
+            if not isinstance(args, dict):
+                args = {}
             resolved = self._resolve_platform_tool(name) or name
+            resolved, args = self._rewrite_shell_scrape_to_fetch(resolved, args)
             run_kwargs: dict[str, Any] = {
                 "confirm_destructive": self.cfg.agent.confirm_destructive,
             }
@@ -527,6 +591,8 @@ class Agent:
                 any_ok = True
                 if self._learn_utterance:
                     self._maybe_learn(resolved, args, ok=True)
+                if resolved in _SYNTH_FROM_TOOL:
+                    fetch_ok = tr
             else:
                 last_fail = tr.message
                 if (
@@ -544,6 +610,13 @@ class Agent:
 
         if self._learn_utterance and not any_ok:
             self._learn_utterance = None
+
+        if fetch_ok is not None:
+            assistant_text = "\n".join(parts).strip()
+            self.messages.append(ChatMessage(role="assistant", content=assistant_text))
+            synth = self._synth_from_fetch("web.fetch", fetch_ok, note=assistant_text)
+            if synth is not None:
+                return synth
 
         # Fast path: return tool messages immediately
         if not getattr(self.cfg.agent, "narrate_tools", False):
