@@ -34,6 +34,26 @@ def build_tools() -> list[Tool]:
             handler=_open_path,
         ),
         Tool(
+            id="files.open_place",
+            description=(
+                "Open a PicoSoul home place in the file manager: "
+                "home|downloads|documents|photos|videos|personal|desktop. "
+                "Use for 'open my files', 'open downloads', 'file manager'."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "place": {
+                        "type": "string",
+                        "description": "home, downloads, documents, photos, videos, personal, desktop",
+                        "default": "home",
+                    },
+                },
+            },
+            confirm=ConfirmLevel.NONE,
+            handler=_open_place,
+        ),
+        Tool(
             id="files.open_recent",
             description=(
                 "Find the most recently modified document(s) of a type "
@@ -402,6 +422,86 @@ def _open_path(args: dict) -> ToolResult:
     else:
         subprocess.Popen(["xdg-open", str(path)])
     return ToolResult(ok=True, message=f"Opened {path}")
+
+
+def _open_place(args: dict) -> ToolResult:
+    """Open home / Downloads / Documents / … in the file manager."""
+    place = str(args.get("place") or "home").strip().lower()
+    aliases = {
+        "home": "home",
+        "my files": "home",
+        "myfiles": "home",
+        "files": "home",
+        "file manager": "home",
+        "downloads": "downloads",
+        "download": "downloads",
+        "documents": "documents",
+        "docs": "documents",
+        "photos": "photos",
+        "pictures": "photos",
+        "images": "photos",
+        "videos": "videos",
+        "movies": "videos",
+        "personal": "personal",
+        "desktop": "desktop",
+    }
+    key = aliases.get(place, place)
+    try:
+        from osagent.home_layout import (
+            documents_dir,
+            downloads_dir,
+            ensure_home_layout,
+            home,
+            personal_dir,
+            photos_dir,
+            videos_dir,
+        )
+
+        ensure_home_layout(quiet=True)
+        mapping = {
+            "home": home(),
+            "downloads": downloads_dir(),
+            "documents": documents_dir(),
+            "photos": photos_dir(),
+            "videos": videos_dir(),
+            "personal": personal_dir(),
+            "desktop": home() / "Desktop",
+        }
+        target = mapping.get(key)
+        if target is None:
+            return ToolResult(
+                ok=False,
+                message=f"Unknown place {place!r}. Use home/downloads/documents/photos/videos/personal.",
+            )
+        target.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        # Fallback without home_layout
+        h = Path.home()
+        mapping = {
+            "home": h,
+            "downloads": h / "Downloads",
+            "documents": h / "Documents",
+            "photos": h / "Photos",
+            "videos": h / "Videos",
+            "personal": h / "Personal",
+            "desktop": h / "Desktop",
+        }
+        target = mapping.get(key, h)
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+
+    # Prefer pcmanfm on Linux so we always land on the place (not a stale window)
+    if platform.system() == "Linux" and shutil.which("pcmanfm"):
+        try:
+            subprocess.Popen(["pcmanfm", str(target)])
+            return ToolResult(ok=True, message=f"Opened {target}", data={"path": str(target)})
+        except OSError:
+            pass
+    from osagent.tools.recent_open import open_folder_path
+
+    return open_folder_path(target)
 
 
 def _open_recent(args: dict) -> ToolResult:
