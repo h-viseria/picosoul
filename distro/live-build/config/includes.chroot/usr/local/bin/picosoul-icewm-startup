@@ -23,10 +23,23 @@ if command -v icewmbg >/dev/null 2>&1; then
   fi
 fi
 
+# Clipboard-friendly xterm resources (touchpad: hold-drag select, Ctrl+Shift+C/V)
+if command -v xrdb >/dev/null 2>&1; then
+  for f in /etc/skel/.Xresources "$HOME/.Xresources"; do
+    [ -f "$f" ] || continue
+    xrdb -merge "$f" >/dev/null 2>&1 || true
+  done
+fi
+if [ -f /etc/skel/.Xresources ] && [ ! -f "$HOME/.Xresources" ]; then
+  cp -f /etc/skel/.Xresources "$HOME/.Xresources" 2>/dev/null || true
+fi
+
 # Agent terminal — only if wrapper exists (payload bootstrap happens inside)
 if command -v picosoul-agent >/dev/null 2>&1; then
+  _term=xterm
+  command -v picosoul-xterm >/dev/null 2>&1 && _term=picosoul-xterm
   env LANG="${LANG:-C.UTF-8}" LC_ALL="${LC_ALL:-C.UTF-8}" \
-    xterm -u8 -fa DejaVuSansMono -fs 12 -T "PicoSoul" -geometry 100x32+80+80 \
+    "$_term" -T "PicoSoul" -geometry 100x32+80+80 \
     -bg "#0D47A1" -fg "#FFFFFF" -e picosoul-agent &
 fi
 
