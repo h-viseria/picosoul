@@ -361,6 +361,19 @@ class LocalLlamaProvider(LLMProvider):
             )
         return server
 
+    def _free_stale_llama_port(self) -> None:
+        """Drop leftover llama-server holding our port (common after LLM switch)."""
+        try:
+            subprocess.run(
+                ["pkill", "-f", "llama-server"],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        except Exception:
+            pass
+        time.sleep(0.8)
+
     def ensure_server(self) -> None:
         if self._healthy():
             return
@@ -385,35 +398,69 @@ class LocalLlamaProvider(LLMProvider):
         local = self.cfg.llm.local
         cmd = _server_argv(server, model, local)
 
-        log_path = self._log_path()
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        if self._log_fp is not None:
-            try:
-                self._log_fp.close()
-            except OSError:
-                pass
-        self._log_fp = open(log_path, "w", encoding="utf-8", errors="replace")
+        def _start_once() -> None:
+            log_path = self._log_path()
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            if self._log_fp is not None:
+                try:
+                    self._log_fp.close()
+                except OSError:
+                    pass
+            self._log_fp = open(log_path, "w", encoding="utf-8", errors="replace")
 
-        print(f"  Starting llama-server ({model.name})…", flush=True)
-        print(f"  (log: {log_path})", flush=True)
-        # Log file avoids stderr PIPE deadlock while model loads
-        self._proc = subprocess.Popen(
-            cmd,
-            stdout=self._log_fp,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        try:
+            print(f"  Starting llama-server ({model.name})…", flush=True)
+            print(f"  (log: {log_path})", flush=True)
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=self._log_fp,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
             self._wait_until_ready(
                 deadline=time.time() + _load_timeout_sec(model),
                 label=model.name,
             )
-        except RuntimeError:
+
+        try:
+            _start_once()
+        except RuntimeError as exc:
             if sys.platform.startswith("linux") and server.suffix.lower() == ".exe":
                 raise RuntimeError(
                     "Cannot run Windows .exe under Linux/WSL — "
                     "point [llm.local] host at the Windows IP or install a Linux build."
                 ) from None
+            blob = (str(exc) + "\n" + self._tail_log()).lower()
+            if (
+                "address already in use" in blob
+                or "errno 98" in blob
+                or "eaddrinuse" in blob
+            ):
+                # Another llama-server (or zombie) holds the port — reuse if healthy,
+                # otherwise free and retry once.
+                if self._healthy():
+                    print(
+                        "  Port already in use — reusing the running llama-server.",
+                        flush=True,
+                    )
+                    return
+                print(
+                    "  Port busy (Address already in use) — "
+                    "stopping stale llama-server and retrying…",
+                    flush=True,
+                )
+                self.shutdown()
+                self._free_stale_llama_port()
+                if self._healthy():
+                    return
+                try:
+                    _start_once()
+                    return
+                except RuntimeError as exc2:
+                    raise RuntimeError(
+                        f"{exc2}\n"
+                        "Tip: free the port with: pkill -f llama-server\n"
+                        "Or switch to cloud LLM in Settings (no local server)."
+                    ) from None
             raise
 
     def chat(
