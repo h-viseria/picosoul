@@ -35,8 +35,10 @@ def _xterm_exec(command: str, title: str) -> str:
     """Launch an interactive helper in a visible xterm (IceWM/pcmanfm need this)."""
     # Avoid spaces in -T title so .desktop Exec= needs no extra quoting
     safe = title.replace(" ", "-")
+    # Prefer clipboard-friendly wrapper (Ctrl+Shift+C/V; selectToClipboard)
+    term = "picosoul-xterm" if which("picosoul-xterm") else "xterm"
     return (
-        "env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 "
+        f"env LANG=C.UTF-8 LC_ALL=C.UTF-8 {term} "
         f"-T {safe} -geometry 100x32+80+80 -e {command}"
     )
 
