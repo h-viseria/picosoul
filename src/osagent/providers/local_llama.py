@@ -327,7 +327,8 @@ class LocalLlamaProvider(LLMProvider):
                     elif build is None and "picosoul" in str(server):
                         need_upgrade = True
                 if need_upgrade:
-                    upgraded = ensure_linux_llama_server(auto_yes=False)
+                    # Thin payload has no binary — fetch ubuntu-x64 automatically
+                    upgraded = ensure_linux_llama_server(auto_yes=True)
                     if upgraded is not None:
                         server = upgraded
             except Exception as exc:  # noqa: BLE001
@@ -337,15 +338,22 @@ class LocalLlamaProvider(LLMProvider):
             hint = ""
             if sys.platform.startswith("linux"):
                 host_ip = _wsl_windows_host_ip()
+                from osagent.llama_download import FALLBACK_URL, MIN_BUILD_FOR_QWEN35
+
                 hint = (
                     "\nLinux llama-server is not bundled in the thin payload.\n"
-                    "Options:\n"
-                    "  1) Answer Yes when prompted to download a new ubuntu-x64 build "
-                    "(≥ b9180 for Qwen3.5)\n"
-                    "  2) Place llama-server in /var/lib/picosoul/llama.cpp or on PATH\n"
+                    "Fix (pick one):\n"
+                    f"  1) Auto: restart agent / say 'download model' "
+                    f"(needs GitHub; ≥ b{MIN_BUILD_FOR_QWEN35} for Qwen3.5)\n"
+                    "  2) Manual:\n"
+                    f"       sudo mkdir -p /var/lib/picosoul/llama.cpp && cd /tmp &&\n"
+                    f"       curl -fL -o llama.tgz '{FALLBACK_URL}' &&\n"
+                    "       sudo tar -xzf llama.tgz -C /var/lib/picosoul/llama.cpp &&\n"
+                    "       sudo chmod +x /var/lib/picosoul/llama.cpp/*/llama-server "
+                    "/var/lib/picosoul/llama.cpp/llama-server 2>/dev/null; true\n"
                     "  3) WSL: run Windows osagent.exe and set [llm.local] host to "
                     f"\"{host_ip or 'WINDOWS_HOST_IP'}\"\n"
-                    "  4) Set llm.provider = \"api\" for a cloud model\n"
+                    "  4) Or set llm.provider = \"api\" / \"anthropic\" for cloud\n"
                 )
             raise RuntimeError(
                 "llama-server not found for this OS. "
