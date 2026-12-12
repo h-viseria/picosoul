@@ -277,7 +277,10 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
         out.write_text(text, encoding="utf-8")
         return {
             "ok": True,
-            "message": f"Cloud LLM saved ({model}). Restart the agent to apply.",
+            "message": (
+                f"Cloud LLM saved ({model}). "
+                "Next chat picks it up automatically (or restart the agent)."
+            ),
             "path": str(out),
         }
 
@@ -325,7 +328,10 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
         out.write_text(text, encoding="utf-8")
         return {
             "ok": True,
-            "message": f"Anthropic Claude saved ({model}). Restart the agent to apply.",
+            "message": (
+                f"Anthropic Claude saved ({model}). "
+                "Next chat picks it up automatically (or restart the agent)."
+            ),
             "path": str(out),
         }
 
