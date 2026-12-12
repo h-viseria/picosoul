@@ -47,7 +47,7 @@ home = Path.home()
 if custom:
     roots = [Path(custom).expanduser()]
 else:
-    roots = [home/"Desktop", home/"Documents", home/"Downloads", home/"Pictures", home/"Videos"]
+    roots = [home/"Desktop", home/"Documents", home/"Downloads", home/"Photos", home/"Pictures", home/"Videos", home/"Personal"]
     # WSL only: also search the Windows profile under /mnt/c/Users
     _ver = ""
     try:
@@ -139,7 +139,7 @@ depth = max(1, min(12, int("{depth}" or 6)))
 pattern = "{pattern}".strip().lower()
 custom = "{path}".strip()
 home = Path.home()
-roots = [Path(custom).expanduser()] if custom else [home/"Desktop", home/"Documents", home/"Downloads", home/"Pictures"]
+roots = [Path(custom).expanduser()] if custom else [home/"Desktop", home/"Documents", home/"Downloads", home/"Photos", home/"Pictures", home/"Videos", home/"Personal"]
 exclude = {{".git","node_modules",".venv","venv","__pycache__",".cache"}}
 out = []
 for root in roots:
