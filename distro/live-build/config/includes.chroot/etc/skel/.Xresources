@@ -1,0 +1,16 @@
+! PicoSoul xterm — touchpad / Windows-friendlier clipboard
+! Select with left-drag (press and HOLD, then move). Selection goes to CLIPBOARD.
+! Copy: Ctrl+Shift+C   Paste: Ctrl+Shift+V  (also Shift+Insert)
+XTerm*selectToClipboard: true
+XTerm*VT100*selectToClipboard: true
+XTerm*eightBitInput: false
+XTerm*metaSendsEscape: true
+XTerm*fullscreen: never
+XTerm*faceName: DejaVu Sans Mono
+XTerm*faceSize: 12
+XTerm*vt100.translations: #override \n\
+  Ctrl Shift <Key>C: copy-selection(CLIPBOARD) \n\
+  Ctrl Shift <Key>c: copy-selection(CLIPBOARD) \n\
+  Ctrl Shift <Key>V: insert-selection(CLIPBOARD) \n\
+  Ctrl Shift <Key>v: insert-selection(CLIPBOARD) \n\
+  Shift <Key>Insert: insert-selection(CLIPBOARD)
