@@ -16,9 +16,41 @@ from osagent.tools.registry import ToolRegistry
 # TOOL files.list_dir {"path": "C:/Users"}
 # Also accept bare TOOL name (no args) → treated as {}.
 _TOOL_LINE = re.compile(
-    r"TOOL\s+(?P<name>[a-zA-Z0-9_.-]+)(?:\s+(?P<args>\{.*?\}))?\s*$",
-    re.MULTILINE,
+    r"TOOL\s+(?P<name>[a-zA-Z0-9_.-]+)(?:\s+(?P<args>\{.*\}))?",
+    re.IGNORECASE | re.DOTALL,
 )
+
+
+def _extract_tool_call(content: str) -> tuple[str, str | None] | None:
+    """Parse TOOL name {json} from model text (brace-aware)."""
+    m = re.search(r"TOOL\s+([a-zA-Z0-9_.-]+)", content or "", re.I)
+    if not m:
+        return None
+    name = m.group(1)
+    rest = (content or "")[m.end() :].lstrip()
+    if not rest.startswith("{"):
+        return name, None
+    depth = 0
+    in_str = False
+    esc = False
+    for i, ch in enumerate(rest):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return name, rest[: i + 1]
+    return name, None
 
 SYSTEM_TEMPLATE = """You are OS Agent, a desktop / sysadmin assistant.
 Host platform: {platform}
@@ -308,9 +340,9 @@ class Agent:
             return self._run_native_tools(result)
 
         content = result.content or ""
-        match = _TOOL_LINE.search(content)
-        if match:
-            return self._run_text_tool(match.group("name"), match.group("args"), content)
+        parsed = _extract_tool_call(content)
+        if parsed:
+            return self._run_text_tool(parsed[0], parsed[1], content)
 
         # 3) Model talked about acting but issued no tool — force one retry
         if looks_like_action_without_tool(content):
@@ -320,11 +352,9 @@ class Agent:
             if retry.tool_calls:
                 return self._run_native_tools(retry)
             retry_content = retry.content or ""
-            match = _TOOL_LINE.search(retry_content)
-            if match:
-                return self._run_text_tool(
-                    match.group("name"), match.group("args"), retry_content
-                )
+            parsed = _extract_tool_call(retry_content)
+            if parsed:
+                return self._run_text_tool(parsed[0], parsed[1], retry_content)
             # Last resort: try intent again from original user text
             if intent and self.tools.get(intent.tool_id):
                 return self._execute_tool(intent.tool_id, intent.args)
@@ -403,7 +433,7 @@ class Agent:
             from osagent.agent.learned_intents import record_learned, should_learn_tool
 
             tool = self.tools.get(name)
-            if should_learn_tool(tool, args):
+            if should_learn_tool(tool, args, self._learn_utterance):
                 if record_learned(self._learn_utterance, name, args, source="llm"):
                     print(
                         f"[learn] remembered intent → {name} "
@@ -452,28 +482,62 @@ class Agent:
         query = query or "current web fact"
         return "web.fetch", {"query": query}
 
+    def _plain_answer_from_fetch(self, body: str) -> str:
+        """Fallback when the local model echoes TOOL instead of answering."""
+        clip = body.split("\n\n", 1)[-1].strip() if body else ""
+        clip = re.sub(r"\s+", " ", clip)[:400].strip()
+        return clip or "Fetched the page but could not extract a clear answer."
+
+    def _strip_tool_echo(self, text: str) -> str:
+        t = (text or "").strip()
+        if not t:
+            return ""
+        # Drop fenced or bare TOOL lines local models often re-emit
+        t = re.sub(r"```.*?```", " ", t, flags=re.DOTALL)
+        t = _TOOL_LINE.sub(" ", t)
+        t = re.sub(r"(?im)^\s*TOOL\b.*$", " ", t)
+        return re.sub(r"\s+", " ", t).strip()
+
     def _synth_from_fetch(self, name: str, tr: Any, *, note: str) -> str | None:
         """Always ask the LLM to answer from web.fetch text."""
         if name not in _SYNTH_FROM_TOOL or not tr.ok:
             return None
-        body = (tr.message or "")[:12000]
+        body = (tr.message or "")[:8000]
         self.messages.append(
             ChatMessage(
                 role="user",
                 content=(
                     "Fetched web text (for your answer only — do not dump raw HTML):\n"
                     f"{body}\n\n"
-                    "Answer the user's last question in one or two short sentences "
-                    "using this data. Include units/currency when relevant. "
-                    "If the text does not contain the answer, say you could not find it."
+                    "IMPORTANT: Do NOT call tools. Do NOT write a TOOL line. "
+                    "Reply in plain language only — one or two short sentences "
+                    "answering the user's last question. Include units/currency when "
+                    "relevant. If the text does not contain the answer, say you "
+                    "could not find it."
                 ),
             )
         )
         follow = self.provider.chat(self.messages, tools=None)
-        reply = (follow.content or "").strip() or "Could not extract an answer from the page."
-        if looks_like_action_without_tool(reply) and "TOOL" not in reply:
-            # Prefer a short clip of fetch text over a fake tool claim
-            reply = body.split("\n\n", 1)[-1][:500]
+        reply = self._strip_tool_echo(follow.content or "")
+        if (
+            not reply
+            or reply.upper().startswith("TOOL ")
+            or (looks_like_action_without_tool(reply) and "TOOL" not in reply.upper())
+        ):
+            # One retry with a tighter prompt (common with small local models)
+            self.messages.append(
+                ChatMessage(
+                    role="user",
+                    content=(
+                        "Still no plain answer. Write ONLY the price/rate or a short "
+                        "failure sentence. No tools, no JSON, no TOOL keyword."
+                    ),
+                )
+            )
+            follow2 = self.provider.chat(self.messages, tools=None)
+            reply = self._strip_tool_echo(follow2.content or "")
+        if not reply or reply.upper().startswith("TOOL "):
+            reply = self._plain_answer_from_fetch(body)
         self.messages.append(ChatMessage(role="assistant", content=reply))
         return reply
 
