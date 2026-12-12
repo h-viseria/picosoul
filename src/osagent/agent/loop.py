@@ -67,6 +67,7 @@ _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never wind
 - find recent/named files → files.find_recent / files.find_by_name
 - users / who / last logins → linux.users.* / linux.users.last_logins
 - inventory → system.inventory.status|capabilities|refresh
+- which llm / what model / are you using gemini → system.llm.status (never inventory)
 - If no catalog tool fits → linux.shell.run {{"command":"...","rationale":"..."}}
 - Destructive apt remove / kill / reboot / shutdown require confirmation.
 - Bare-metal PicoSoul has real audio/backlight; only WSL lacks host hardware passthrough.
@@ -209,7 +210,46 @@ class Agent:
             return "linux.packages.install", {"packages": pkgs, "max_tries": 10}
         return None
 
+    def _sync_llm_from_disk(self) -> None:
+        """Pick up Settings → LLM changes without requiring a full agent restart."""
+        try:
+            from osagent.config import load_config
+            from osagent.providers.factory import create_provider_flexible
+
+            fresh = load_config()
+            old, new = self.cfg.llm, fresh.llm
+            changed = (
+                (old.provider or "").lower() != (new.provider or "").lower()
+                or old.api.model != new.api.model
+                or old.api.base_url != new.api.base_url
+                or old.api.api_key != new.api.api_key
+                or old.anthropic.model != new.anthropic.model
+                or old.anthropic.api_key != new.anthropic.api_key
+                or old.local.model_path != new.local.model_path
+                or old.local.model_name != new.local.model_name
+            )
+            if not changed:
+                return
+            prev = self.provider
+            self.cfg.llm = new
+            # Rebuild system prompt (local vs cloud tool verbosity)
+            if self.messages and self.messages[0].role == "system":
+                self.messages[0] = ChatMessage(
+                    role="system", content=self._system_prompt()
+                )
+            self.provider = create_provider_flexible(self.cfg)
+            stop = getattr(prev, "shutdown", None)
+            if callable(stop):
+                try:
+                    stop()
+                except Exception:
+                    pass
+            print(f"  LLM config reloaded → {self.provider.describe()}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  (LLM reload skipped: {exc})", flush=True)
+
     def handle_user(self, text: str) -> str:
+        self._sync_llm_from_disk()
         self.messages.append(ChatMessage(role="user", content=text))
         self._learn_utterance = None
 
