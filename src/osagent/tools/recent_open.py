@@ -187,12 +187,27 @@ def _search_roots() -> list[Path]:
     else:
         # Native Linux / PicoSoul: XDG dirs + common English names (no Windows paths)
         xdg = _xdg_user_dirs()
-        for key in ("DESKTOP", "DOCUMENTS", "DOWNLOAD", "PICTURES", "VIDEOS", "MUSIC"):
-            p = xdg.get(key)
-            if p is not None:
-                roots.append(p)
-        for name in ("Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"):
-            roots.append(home / name)
+        try:
+            from osagent.home_layout import ensure_home_layout, user_search_roots
+
+            ensure_home_layout(quiet=True)
+            roots.extend(user_search_roots())
+        except Exception:
+            for key in ("DESKTOP", "DOCUMENTS", "DOWNLOAD", "PICTURES", "VIDEOS", "MUSIC"):
+                p = xdg.get(key)
+                if p is not None:
+                    roots.append(p)
+            for name in (
+                "Desktop",
+                "Documents",
+                "Downloads",
+                "Photos",
+                "Pictures",
+                "Videos",
+                "Personal",
+                "Music",
+            ):
+                roots.append(home / name)
         # Only under real WSL should we crawl /mnt/c/Users/…
         try:
             from osagent.tools.linux_exec import is_wsl
