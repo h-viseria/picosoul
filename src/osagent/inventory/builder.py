@@ -327,7 +327,8 @@ def seed_command_catalog(tool_specs: list[dict[str, str]] | None = None) -> dict
         ("app.launch", "Launch app (uses inventory + fuzzy search)"),
         ("app.find", "Find executables by name"),
         ("web.open", "Open URL in browser"),
-        ("web.search", "Web search"),
+        ("web.search", "Web search in browser"),
+        ("web.fetch", "Fetch web text for LLM answers"),
     ]
     out: dict[str, Any] = {}
     for tid, desc in builtins:
