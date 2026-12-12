@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=My Files
+Comment=Home — Downloads, Documents, Photos, Videos, Personal
+Exec=pcmanfm %h
+Icon=user-home
+Terminal=false
+Categories=System;FileManager;Core;
+StartupNotify=true
