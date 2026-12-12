@@ -50,24 +50,19 @@ _BROWSER_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 def _documents_dir() -> Path:
-    """Prefer XDG Documents, then ~/Documents, then home."""
+    """Prefer PicoSoul/XDG Documents, then ~/Documents, then home."""
+    try:
+        from osagent.home_layout import documents_dir, ensure_home_layout
+
+        ensure_home_layout(quiet=True)
+        return documents_dir()
+    except Exception:
+        pass
     env = (os.environ.get("XDG_DOCUMENTS_DIR") or "").strip().strip('"')
     if env:
         p = Path(env).expanduser()
         if p.is_dir() or _ensure_dir(p):
             return p
-    # user-dirs.dirs
-    cfg = Path.home() / ".config" / "user-dirs.dirs"
-    if cfg.is_file():
-        try:
-            for ln in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
-                if ln.startswith("XDG_DOCUMENTS_DIR="):
-                    val = ln.split("=", 1)[1].strip().strip('"').replace("$HOME", str(Path.home()))
-                    p = Path(val)
-                    if p.is_dir() or _ensure_dir(p):
-                        return p
-        except OSError:
-            pass
     docs = Path.home() / "Documents"
     if docs.is_dir() or _ensure_dir(docs):
         return docs
