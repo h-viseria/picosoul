@@ -1,13 +1,20 @@
-"""Open URLs / web searches in a browser."""
+"""Open URLs / web searches in a browser; fetch page text for LLM Q&A."""
 
 from __future__ import annotations
 
 import re
+import urllib.error
 import urllib.parse
+import urllib.request
 import webbrowser
 from typing import Any
 
 from osagent.tools.base import ToolResult
+
+_FETCH_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 PicoSoulAgent/1.0"
+)
 
 def _load_site_aliases() -> dict[str, str]:
     try:
@@ -291,8 +298,155 @@ def _repair_linux_browser_env() -> None:
         pass
 
 
+def _html_to_text(html: str) -> str:
+    text = re.sub(r"(?is)<(script|style|noscript|svg).*?>.*?</\1>", " ", html)
+    text = re.sub(r"(?is)<!--.*?-->", " ", text)
+    text = re.sub(r"(?i)<br\s*/?>", "\n", text)
+    text = re.sub(r"(?i)</(p|div|li|tr|h[1-6])>", "\n", text)
+    text = re.sub(r"(?is)<[^>]+>", " ", text)
+    for ent, ch in (
+        ("&nbsp;", " "),
+        ("&amp;", "&"),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", '"'),
+        ("&#39;", "'"),
+    ):
+        text = text.replace(ent, ch)
+    text = re.sub(r"[ \t\f\v]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def fetch_web(
+    *,
+    url: str | None = None,
+    query: str | None = None,
+    max_chars: int = 10000,
+) -> ToolResult:
+    """
+    Fetch a page (or DuckDuckGo HTML results for a query) and return plain text
+    for the LLM to answer from. Does not open a browser.
+    """
+    q = (query or "").strip()
+    target = (url or "").strip()
+    if not target and not q:
+        return ToolResult(ok=False, message="web.fetch needs url= or query=")
+
+    if not target:
+        target = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(q)
+    else:
+        target = normalize_url(target)
+        if not target.startswith(("http://", "https://")):
+            return ToolResult(
+                ok=False,
+                message=f"Not a fetchable URL: {url!r}",
+                data={"url": url},
+            )
+
+    limit = max(500, min(int(max_chars or 10000), 50000))
+    req = urllib.request.Request(
+        target,
+        headers={
+            "User-Agent": _FETCH_UA,
+            "Accept": "text/html,application/xhtml+xml,application/json,text/plain,*/*",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read(min(600_000, limit * 40))
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            final_url = resp.geturl()
+    except urllib.error.HTTPError as exc:
+        return ToolResult(
+            ok=False,
+            message=f"Fetch HTTP {exc.code} for {target}",
+            data={"url": target, "query": q or None},
+        )
+    except Exception as exc:  # noqa: BLE001
+        return ToolResult(
+            ok=False,
+            message=f"Fetch failed: {exc}",
+            data={"url": target, "query": q or None},
+        )
+
+    body = raw.decode("utf-8", errors="replace")
+    if "json" in ctype or (body.lstrip().startswith(("{", "[")) and "html" not in ctype):
+        text = body.strip()
+    elif "html" in ctype or body.lstrip().lower().startswith("<!doctype") or "<html" in body[:500].lower():
+        text = _html_to_text(body)
+    else:
+        text = body.strip()
+
+    text = text[:limit]
+    if not text:
+        return ToolResult(
+            ok=False,
+            message=f"No extractable text from {final_url}",
+            data={"url": final_url, "query": q or None},
+        )
+    header = f"Source: {final_url}"
+    if q:
+        header += f"\nQuery: {q}"
+    return ToolResult(
+        ok=True,
+        message=f"{header}\n\n{text}",
+        data={
+            "url": final_url,
+            "query": q or None,
+            "chars": len(text),
+            "content_type": ctype,
+        },
+    )
+
+
+def _linux_browser_cmd(url: str, browser_key: str | None) -> list[str] | None:
+    """Build a quiet browser launch argv for Linux (stderr must not hit agent TTY)."""
+    import shutil
+
+    if browser_key:
+        mapped = {
+            "chrome": ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"),
+            "edge": ("microsoft-edge", "microsoft-edge-stable"),
+            "firefox": ("firefox",),
+            "brave": ("brave-browser", "brave"),
+            "picosurf": ("pico-surf", "picosurf"),
+        }.get(browser_key, (browser_key,))
+        for name in mapped:
+            exe = shutil.which(name)
+            if exe:
+                return [exe, url]
+
+    for name in (
+        "xdg-open",
+        "gio",
+        "brave-browser",
+        "brave",
+        "pico-surf",
+        "picosurf",
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "google-chrome-stable",
+        "firefox",
+    ):
+        exe = shutil.which(name)
+        if not exe:
+            continue
+        if name == "gio":
+            return [exe, "open", url]
+        return [exe, url]
+    return None
+
+
 def open_url(url: str, *, browser: str | None = None) -> ToolResult:
     """Open URL in default browser, or a named browser if given."""
+    import os
+    import subprocess
+
     final = normalize_url(url)
     if not final.startswith(("http://", "https://", "file:")):
         return ToolResult(
@@ -306,7 +460,6 @@ def open_url(url: str, *, browser: str | None = None) -> ToolResult:
     browser_key = (browser or "").strip().lower()
     if browser_key in _BROWSER_ALIASES:
         browser_key = _BROWSER_ALIASES[browser_key]
-        # Launch specific browser with URL as argument
         try:
             import platform
 
@@ -320,6 +473,34 @@ def open_url(url: str, *, browser: str | None = None) -> ToolResult:
                 message=f"Could not open in {browser_key}: {exc}",
                 data={"url": final, "browser": browser_key},
             )
+    else:
+        browser_key = browser_key or None
+
+    # Linux: spawn detached with stdout/stderr discarded so Chromium zygote
+    # "Broken pipe" noise never lands on the agent console.
+    if os.name != "nt":
+        cmd = _linux_browser_cmd(final, browser_key)
+        if cmd:
+            try:
+                subprocess.Popen(  # noqa: S603
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+                return ToolResult(
+                    ok=True,
+                    message=f"Opened {final}",
+                    data={"url": final, "browser": browser_key},
+                )
+            except OSError as exc:
+                return ToolResult(
+                    ok=False,
+                    message=f"Failed to open browser: {exc}",
+                    data={"url": final},
+                )
 
     try:
         ok = webbrowser.open(final, new=2)
