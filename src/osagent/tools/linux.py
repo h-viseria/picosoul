@@ -25,7 +25,8 @@ def build_tools() -> list[Tool]:
             description=(
                 "Run a bash command when no specialized tool fits. Prefer catalog "
                 "tools first. Pass full command + short rationale. Write/delete/"
-                "service changes require confirmation; dangerous patterns are blocked."
+                "service changes require confirmation; dangerous patterns are blocked. "
+                "Do NOT curl/wget/grep websites for live facts or prices — use web.fetch."
             ),
             parameters={
                 "type": "object",
@@ -635,10 +636,20 @@ def _apt_prefix() -> list[str]:
 
 
 def _shell_run(args: dict) -> ToolResult:
-    from osagent.tools.shell_safe import validate_bash
+    from osagent.tools.shell_safe import is_web_fact_scrape, validate_bash
 
     command = str(args.get("command") or "").strip()
     rationale = str(args.get("rationale") or "").strip()
+    if is_web_fact_scrape(command, rationale):
+        return ToolResult(
+            ok=False,
+            message=(
+                "Blocked: do not scrape the web with curl/wget/grep. "
+                'Call web.fetch with query= (e.g. {"query":"24K gold rate per gram AED"}) '
+                "so the LLM can answer from fetched text."
+            ),
+            data={"command": command, "redirect": "web.fetch", "query": rationale or None},
+        )
     allowed, message, needs_confirm = validate_bash(command)
     if not allowed:
         return ToolResult(ok=False, message=message, data={"command": command})
