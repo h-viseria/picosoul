@@ -181,8 +181,9 @@ def build_tools() -> list[Tool]:
         Tool(
             id="web.open",
             description=(
-                "Open a URL or website in the browser. Use for google.com, "
-                "youtube, any http(s) link, or a search results page. "
+                "Open a URL or website in the browser only (no page text returned). "
+                "Use when the user wants to *see* a site. For answering questions "
+                "from the live web (prices, news, facts) use web.fetch instead. "
                 "Not for launching desktop apps — use app.launch for those."
             ),
             parameters={
@@ -205,8 +206,9 @@ def build_tools() -> list[Tool]:
         Tool(
             id="web.search",
             description=(
-                "Search the web (Google by default). Use for "
-                "'google search …', 'search for …', 'look up …'."
+                "Open a web search in the browser (user reads results). "
+                "Does not return search text to the LLM. For a spoken/typed "
+                "answer from the web use web.fetch with query=."
             ),
             parameters={
                 "type": "object",
@@ -222,6 +224,35 @@ def build_tools() -> list[Tool]:
             },
             confirm=ConfirmLevel.NONE,
             handler=_web_search,
+        ),
+        Tool(
+            id="web.fetch",
+            description=(
+                "Fetch live web page or search-result text for the LLM to answer from. "
+                "Use for current prices (gold, FX), news, sports scores, 'what is the "
+                "latest…', or any fact that needs the internet. Prefer query= for "
+                "lookups; use url= when a specific page is known. "
+                "NEVER use linux.shell.run with curl/wget/grep for this."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Natural-language lookup, e.g. '24K gold rate per gram AED'",
+                    },
+                    "url": {
+                        "type": "string",
+                        "description": "Optional direct https URL to fetch",
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "description": "Max plain-text chars to return (default 10000)",
+                    },
+                },
+            },
+            confirm=ConfirmLevel.NONE,
+            handler=_web_fetch,
         ),
         Tool(
             id="app.find",
@@ -610,6 +641,25 @@ def _web_search(args: dict) -> ToolResult:
     engine = str(args.get("engine") or "google").lower()
     url = bing_search_url(query) if engine == "bing" else google_search_url(query)
     return open_url(url, browser=args.get("browser"))
+
+
+def _web_fetch(args: dict) -> ToolResult:
+    from osagent.tools.web_open import fetch_web
+
+    url = args.get("url")
+    query = args.get("query")
+    max_chars = args.get("max_chars")
+    kwargs: dict = {}
+    if url:
+        kwargs["url"] = str(url)
+    if query:
+        kwargs["query"] = str(query)
+    if max_chars is not None:
+        try:
+            kwargs["max_chars"] = int(max_chars)
+        except (TypeError, ValueError):
+            pass
+    return fetch_web(**kwargs)
 
 
 def _launch_app(args: dict) -> ToolResult:
