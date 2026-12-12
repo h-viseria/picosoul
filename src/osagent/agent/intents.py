@@ -324,6 +324,16 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
             "get brightness",
         )
 
+    # Which LLM / model (never fall through to chat or inventory)
+    if re.search(
+        r"\b(?:which|what|who)\b.+\b(?:llm|model|ai|engine|provider)\b|"
+        r"\b(?:llm|model)\b.+\b(?:are\s+you\s+using|do\s+you\s+use|in\s+use|active|configured)\b|"
+        r"\b(?:are\s+you\s+using|using)\b.+\b(?:gemini|claude|gpt|openai|groq|local|qwen|llama)\b|"
+        r"\bllm\s+status\b|\bmodel\s+status\b|\bwhich\s+model\b",
+        lower,
+    ):
+        return IntentMatch("system.llm.status", {}, "LLM status")
+
     # System inventory
     if re.search(
         r"\b(refresh|rebuild|rescan|update)\b.*\b(inventory|app\s+map|app\s+index)\b",
