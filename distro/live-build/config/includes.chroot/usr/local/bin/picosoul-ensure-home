@@ -1,0 +1,76 @@
+#!/bin/sh
+# Create a simple Windows-like home layout. Idempotent — run on every login.
+# System/agent caches stay in /var/lib/picosoul (not Downloads).
+set -e
+
+H="${HOME:-/home/picosoul}"
+[ -n "$H" ] || exit 0
+[ -d "$H" ] || mkdir -p "$H" 2>/dev/null || exit 0
+
+for d in Desktop Downloads Documents Photos Videos Personal Music Templates Public; do
+  mkdir -p "$H/$d" 2>/dev/null || true
+done
+
+mkdir -p "$H/.config" "$H/.config/pcmanfm/default" \
+  "$H/.local/share/applications" "$H/Desktop" 2>/dev/null || true
+
+# Prevent xdg-user-dirs-update from renaming Photos → Pictures
+printf '%s\n' 'enabled=False' >"$H/.config/user-dirs.conf" 2>/dev/null || true
+
+cat >"$H/.config/user-dirs.dirs" <<'EOF'
+# Written by PicoSoul — user files under $HOME only
+XDG_DESKTOP_DIR="$HOME/Desktop"
+XDG_DOWNLOAD_DIR="$HOME/Downloads"
+XDG_TEMPLATES_DIR="$HOME/Templates"
+XDG_PUBLICSHARE_DIR="$HOME/Public"
+XDG_DOCUMENTS_DIR="$HOME/Documents"
+XDG_MUSIC_DIR="$HOME/Music"
+XDG_PICTURES_DIR="$HOME/Photos"
+XDG_VIDEOS_DIR="$HOME/Videos"
+EOF
+
+# pcmanfm prefs (file manager)
+if [ ! -f "$H/.config/pcmanfm/default/pcmanfm.conf" ] || \
+   grep -q 'PicoSoul' "$H/.config/pcmanfm/default/pcmanfm.conf" 2>/dev/null || \
+   [ "$(wc -c <"$H/.config/pcmanfm/default/pcmanfm.conf" 2>/dev/null || echo 0)" -lt 40 ]; then
+  cat >"$H/.config/pcmanfm/default/pcmanfm.conf" <<'EOF'
+# PicoSoul
+[config]
+bm_open_method=0
+su_cmd=gksu %s
+terminal=xterm
+
+[volume]
+mount_on_startup=0
+mount_removable=1
+autorun=0
+
+[ui]
+always_show_tabs=0
+show_hidden=0
+show_thumbnails=1
+view_mode=icon
+win_width=800
+win_height=560
+splitter_pos=180
+EOF
+fi
+
+# My Files launcher → opens $HOME in pcmanfm
+cat >"$H/Desktop/picosoul-my-files.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=My Files
+Comment=Home — Downloads, Documents, Photos, Videos, Personal
+Exec=pcmanfm %h
+Icon=user-home
+Terminal=false
+Categories=System;FileManager;Core;
+StartupNotify=true
+EOF
+chmod +x "$H/Desktop/picosoul-my-files.desktop" 2>/dev/null || true
+cp -f "$H/Desktop/picosoul-my-files.desktop" \
+  "$H/.local/share/applications/picosoul-my-files.desktop" 2>/dev/null || true
+
+exit 0
