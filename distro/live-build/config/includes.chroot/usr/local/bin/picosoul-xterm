@@ -1,0 +1,21 @@
+#!/bin/sh
+# PicoSoul terminal wrapper — loads clipboard-friendly X resources, then xterm.
+# Touchpad: press-and-HOLD left button, drag to select; Ctrl+Shift+C / Ctrl+Shift+V.
+set -e
+
+if command -v xrdb >/dev/null 2>&1; then
+  # System defaults, then user overrides
+  for f in /etc/skel/.Xresources "$HOME/.Xresources"; do
+    [ -f "$f" ] || continue
+    xrdb -merge "$f" >/dev/null 2>&1 || true
+  done
+fi
+
+# Always force clipboard selection even if xrdb failed
+exec xterm \
+  -u8 \
+  -fa DejaVuSansMono -fs 12 \
+  -xrm 'XTerm*selectToClipboard:true' \
+  -xrm 'XTerm*VT100*selectToClipboard:true' \
+  -xrm 'XTerm*vt100.translations:#override\nCtrl Shift <Key>C: copy-selection(CLIPBOARD)\nCtrl Shift <Key>c: copy-selection(CLIPBOARD)\nCtrl Shift <Key>V: insert-selection(CLIPBOARD)\nCtrl Shift <Key>v: insert-selection(CLIPBOARD)\nShift <Key>Insert: insert-selection(CLIPBOARD)' \
+  "$@"
