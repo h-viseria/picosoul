@@ -432,7 +432,16 @@ def _search_content(args: dict) -> ToolResult:
     query = str(args.get("query") or "").strip()
     if not query:
         return ToolResult(ok=False, message="query required")
-    root = _p(args["path"]) if args.get("path") else Path.home() / "Documents"
+    if args.get("path"):
+        root = _p(args["path"])
+    else:
+        try:
+            from osagent.home_layout import documents_dir, ensure_home_layout
+
+            ensure_home_layout(quiet=True)
+            root = documents_dir()
+        except Exception:
+            root = Path.home() / "Documents"
     if not root.is_dir():
         return ToolResult(ok=False, message=f"Not a folder: {root}")
     exts = {
