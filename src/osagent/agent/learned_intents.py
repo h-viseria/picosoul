@@ -29,6 +29,37 @@ _NEVER_LEARN_TOOLS = frozenset(
         "system.inventory.status",
         "system.inventory.capabilities",
         "system.llm.status",
+        # Too generic — local models wrongly map "what is today's gold rate" here
+        "system.info",
+        "linux.system.info",
+        "linux.system.uptime",
+    }
+)
+
+# Live web Q&A phrases must not stick to desktop/system tools
+_WEB_FACT_PHRASE = re.compile(
+    r"\b("
+    r"gold|silver|platinum|bitcoin|btc|ethereum|eth|"
+    r"exchange\s+rate|fx\s+rate|stock\s+price|share\s+price|"
+    r"weather|temperature|"
+    r"(?:current|today'?s|latest)\s+(?:price|rate)|"
+    r"(?:price|rate)\s+of\b|"
+    r"how\s+much\s+is\b"
+    r")\b",
+    re.I,
+)
+_TOOLS_BAD_FOR_WEB_FACTS = frozenset(
+    {
+        "system.info",
+        "linux.system.info",
+        "linux.system.uptime",
+        "system.inventory.status",
+        "system.inventory.capabilities",
+        "system.inventory.refresh",
+        "linux.disk.free",
+        "files.disk_free",
+        "linux.memory.status",
+        "linux.battery.status",
     }
 )
 
@@ -92,6 +123,34 @@ def _save(data: dict[str, Any]) -> None:
     _CACHE = data
 
 
+def phrase_fits_tool(phrase: str, tool_id: str) -> bool:
+    """Reject absurd mappings like gold-rate → system.info."""
+    tid = (tool_id or "").strip()
+    if not tid or tid in _NEVER_LEARN_TOOLS:
+        return False
+    if _WEB_FACT_PHRASE.search(phrase or "") and (
+        tid in _TOOLS_BAD_FOR_WEB_FACTS
+        or tid.startswith("linux.system.")
+        or tid.startswith("windows.")
+    ):
+        return False
+    return True
+
+
+def _forget_entry(data: dict[str, Any], phrase_norm: str) -> bool:
+    intents = list(data.get("intents") or [])
+    kept = [
+        e
+        for e in intents
+        if _normalize(str((e or {}).get("phrase") or "")) != phrase_norm
+    ]
+    if len(kept) == len(intents):
+        return False
+    data["intents"] = kept
+    _save(data)
+    return True
+
+
 def match_learned(text: str, *, min_ratio: float = 0.92) -> IntentMatch | None:
     """Exact normalized match, then high-similarity fuzzy match."""
     key = _normalize(text)
@@ -99,21 +158,32 @@ def match_learned(text: str, *, min_ratio: float = 0.92) -> IntentMatch | None:
         return None
     data = _load()
     best: tuple[float, dict[str, Any]] | None = None
+    drop_norms: list[str] = []
     for entry in data.get("intents") or []:
         if not isinstance(entry, dict):
             continue
         phrase = _normalize(str(entry.get("phrase") or ""))
+        tool_id = str(entry.get("tool_id") or "")
         if not phrase:
             continue
+        if not phrase_fits_tool(phrase, tool_id):
+            drop_norms.append(phrase)
+            continue
         if phrase == key:
+            if drop_norms:
+                for n in drop_norms:
+                    _forget_entry(data, n)
             return IntentMatch(
-                str(entry["tool_id"]),
+                tool_id,
                 dict(entry.get("args") or {}),
                 f"learned: {entry.get('phrase')}",
             )
         ratio = SequenceMatcher(None, key, phrase).ratio()
         if ratio >= min_ratio and (best is None or ratio > best[0]):
             best = (ratio, entry)
+    if drop_norms:
+        for n in set(drop_norms):
+            _forget_entry(data, n)
     if best:
         entry = best[1]
         return IntentMatch(
@@ -124,10 +194,14 @@ def match_learned(text: str, *, min_ratio: float = 0.92) -> IntentMatch | None:
     return None
 
 
-def should_learn_tool(tool: Tool | None, args: dict[str, Any]) -> bool:
+def should_learn_tool(
+    tool: Tool | None, args: dict[str, Any], phrase: str | None = None
+) -> bool:
     if tool is None:
         return False
     if tool.id in _NEVER_LEARN_TOOLS:
+        return False
+    if phrase and not phrase_fits_tool(phrase, tool.id):
         return False
     # Only auto-learn non-destructive catalog tools by default
     if tool.confirm != ConfirmLevel.NONE:
@@ -154,6 +228,8 @@ def record_learned(
         return False
     tool_id = (tool_id or "").strip()
     if not tool_id or tool_id in _NEVER_LEARN_TOOLS:
+        return False
+    if not phrase_fits_tool(phrase, tool_id):
         return False
     args = dict(args or {})
 
