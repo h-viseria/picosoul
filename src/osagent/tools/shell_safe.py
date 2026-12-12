@@ -76,6 +76,36 @@ _BASH_WRITE = re.compile(
 )
 
 
+_CURL_WGET = re.compile(r"\b(curl|wget)\b", re.I)
+_SCRAPE_PIPE = re.compile(r"\b(grep|head|tail|sed|awk|cut)\b", re.I)
+_PKG_OR_RELEASE = re.compile(
+    r"(github\.com/.*/releases|packages\.microsoft|deb\.debian|"
+    r"archive\.ubuntu|apt\.|dpkg|packages\.cloudflare|"
+    r"llama\.cpp|githubusercontent\.com)",
+    re.I,
+)
+
+
+def is_web_fact_scrape(command: str, rationale: str = "") -> bool:
+    """True when bash is being used to curl/wget + scrape pages for Q&A."""
+    cmd = (command or "").strip()
+    if not cmd or not _CURL_WGET.search(cmd):
+        return False
+    blob = f"{cmd} {rationale or ''}"
+    if _PKG_OR_RELEASE.search(blob):
+        return False
+    # curl … | grep / head — classic price/news scrape
+    if _SCRAPE_PIPE.search(cmd):
+        return True
+    if re.search(r"https?://", cmd) and re.search(
+        r"(gold|price|metals|rate|news|weather|stock|fx|aed|usd)",
+        blob,
+        re.I,
+    ):
+        return True
+    return False
+
+
 def validate_bash(command: str) -> tuple[bool, str, bool]:
     """Return (allowed, message, needs_confirm) for a bash one-liner."""
     cmd = (command or "").strip()
