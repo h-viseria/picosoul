@@ -2359,6 +2359,13 @@ def run_first_run_setup(
 
     print("")
     print("━━ PicoSoul first-run setup (no AI required) ━━")
+    try:
+        from osagent.home_layout import ensure_home_layout, home
+
+        ensure_home_layout(quiet=False)
+        print(f"  Tip: Desktop → My Files opens {home()} (not /var or /mnt).")
+    except Exception:
+        pass
     print("Optional apps — default is No. Portable USB bundles are preferred over apt.")
     if _persistence_active():
         print("Persistence: active — installs and settings should survive reboot.")
