@@ -35,6 +35,12 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
     if planned:
         return planned
 
+    # Live web facts (gold/FX/weather…) before sysadmin / learned — local models
+    # otherwise invent system.info or echo a bare TOOL line.
+    web_fact = _match_live_web_fact(raw, lower)
+    if web_fact:
+        return web_fact
+
     # --- Linux sysadmin shortcuts (WSL / Debian / antiX) ---
     if linux:
         linux_hit = _match_linux_sysadmin(lower, raw=raw)
@@ -387,6 +393,58 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
     except Exception:
         pass
 
+    return None
+
+
+def _match_live_web_fact(raw: str, lower: str) -> IntentMatch | None:
+    """Route price/news/weather questions to web.fetch (skip LLM tool guessing)."""
+    if re.search(
+        r"\b(gold|silver|platinum)\b.+\b(rate|price|spot)\b|"
+        r"\b(rate|price|spot)\b.+\b(gold|silver|platinum)\b|"
+        r"\b(?:24k|22k|18k)\b.+\b(gold|rate|price)\b",
+        lower,
+    ):
+        return IntentMatch(
+            "web.fetch",
+            {"query": raw.strip()},
+            "live metal price",
+        )
+    if re.search(
+        r"\b(bitcoin|btc|ethereum|eth|crypto)\b.+\b(price|rate|value)\b|"
+        r"\b(price|rate|value)\b.+\b(bitcoin|btc|ethereum|eth)\b|"
+        r"\b(exchange\s+rate|fx\s+rate|usd\s*/\s*aed|aed\s*/\s*usd)\b|"
+        r"\b(stock|share)\s+price\b",
+        lower,
+    ):
+        return IntentMatch(
+            "web.fetch",
+            {"query": raw.strip()},
+            "live market price",
+        )
+    if re.search(
+        r"\b(weather|temperature|forecast)\b|"
+        r"\bhow\s+(?:hot|cold|warm)\b.+\b(today|outside|now)\b",
+        lower,
+    ) and re.search(rf"\b{_ASK}\b|\b(today|now|outside|forecast)\b", lower):
+        return IntentMatch(
+            "web.fetch",
+            {"query": raw.strip()},
+            "live weather",
+        )
+    # "what is the current/today's/latest … rate|price"
+    if re.search(
+        rf"\b{_ASK}\b.+\b(?:current|today'?s|latest)\b.+\b(rate|price)\b|"
+        rf"\b(?:current|today'?s|latest)\b.+\b(rate|price)\b",
+        lower,
+    ) and not re.search(
+        r"\b(brightness|volume|battery|disk|memory|cpu|uptime|bandwidth)\b",
+        lower,
+    ):
+        return IntentMatch(
+            "web.fetch",
+            {"query": raw.strip()},
+            "live rate/price",
+        )
     return None
 
 
