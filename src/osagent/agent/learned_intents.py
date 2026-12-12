@@ -25,6 +25,10 @@ _NEVER_LEARN_TOOLS = frozenset(
         "linux.shell.run",
         "windows.powershell.run",
         "windows.shell.run",
+        # Status probes — don't memorize "which llm" → inventory, etc.
+        "system.inventory.status",
+        "system.inventory.capabilities",
+        "system.llm.status",
     }
 )
 
