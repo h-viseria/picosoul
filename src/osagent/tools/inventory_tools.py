@@ -8,6 +8,18 @@ from osagent.tools.base import ConfirmLevel, Tool, ToolResult
 def build_tools() -> list[Tool]:
     return [
         Tool(
+            id="system.llm.status",
+            description=(
+                "Report which LLM is configured and active now "
+                "(local GGUF / OpenAI-compatible API / Anthropic). "
+                "Use for 'which llm are you using', 'what model', 'llm status'."
+            ),
+            parameters={"type": "object", "properties": {}},
+            confirm=ConfirmLevel.NONE,
+            handler=_llm_status,
+            platforms=("windows", "linux"),
+        ),
+        Tool(
             id="system.inventory.status",
             description=(
                 "Show the local system inventory: apps indexed, default apps, "
@@ -84,6 +96,93 @@ def build_tools() -> list[Tool]:
             platforms=("windows", "linux"),
         ),
     ]
+
+
+def _llm_status(_args: dict) -> ToolResult:
+    """Reload config from disk and describe the configured LLM (no chat needed)."""
+    from osagent.config import load_config
+
+    cfg = load_config()
+    prov = (cfg.llm.provider or "local").strip().lower()
+    data: dict = {"provider": prov}
+
+    if prov in {"api", "cloud"}:
+        api = cfg.llm.api
+        key_set = bool(api.resolve_api_key())
+        host = (api.base_url or "").replace("https://", "").replace("http://", "")
+        if "generativelanguage.googleapis" in host or "gemini" in host:
+            kind = "Google Gemini (OpenAI-compatible)"
+        elif "groq.com" in host:
+            kind = "Groq"
+        elif "openrouter" in host:
+            kind = "OpenRouter"
+        elif "openai.com" in host:
+            kind = "OpenAI"
+        else:
+            kind = "Cloud API (OpenAI-compatible)"
+        data.update(
+            {
+                "kind": kind,
+                "model": api.model,
+                "base_url": api.base_url,
+                "api_key_set": key_set,
+            }
+        )
+        msg = (
+            f"LLM: {kind}\n"
+            f"  provider = api\n"
+            f"  model    = {api.model}\n"
+            f"  endpoint = {api.base_url}\n"
+            f"  api key  = {'set' if key_set else 'MISSING'}"
+        )
+        if not key_set:
+            msg += "\n  Tip: save the key again in Settings → LLM."
+        return ToolResult(ok=True, message=msg, data=data)
+
+    if prov in {"anthropic", "claude"}:
+        ant = cfg.llm.anthropic
+        key_set = bool(ant.resolve_api_key())
+        data.update(
+            {
+                "kind": "Anthropic Claude",
+                "model": ant.model,
+                "base_url": ant.base_url,
+                "api_key_set": key_set,
+            }
+        )
+        msg = (
+            f"LLM: Anthropic Claude\n"
+            f"  provider = anthropic\n"
+            f"  model    = {ant.model}\n"
+            f"  endpoint = {ant.base_url}\n"
+            f"  api key  = {'set' if key_set else 'MISSING'}"
+        )
+        return ToolResult(ok=True, message=msg, data=data)
+
+    # local
+    local = cfg.llm.local
+    from pathlib import Path
+
+    path = Path(local.model_path).expanduser()
+    data.update(
+        {
+            "kind": "Local llama.cpp",
+            "model_name": local.model_name,
+            "model_path": str(path),
+            "file_present": path.is_file(),
+            "host": local.host,
+            "port": local.port,
+        }
+    )
+    msg = (
+        f"LLM: Local llama.cpp\n"
+        f"  provider = local\n"
+        f"  model    = {local.model_name or path.name}\n"
+        f"  path     = {path}\n"
+        f"  file     = {'present' if path.is_file() else 'MISSING'}\n"
+        f"  server   = {local.host}:{local.port}"
+    )
+    return ToolResult(ok=True, message=msg, data=data)
 
 
 def _status(_args: dict) -> ToolResult:
