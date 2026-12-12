@@ -6,6 +6,11 @@ set -e
 USER_HOME="${HOME:-/home/picosoul}"
 [ -d "$USER_HOME" ] || exit 0
 
+# Simple home layout (Downloads/Documents/Photos/…) before desktop starts
+if [ -x /usr/local/bin/picosoul-ensure-home ]; then
+  HOME="$USER_HOME" /usr/local/bin/picosoul-ensure-home >/dev/null 2>&1 || true
+fi
+
 mkdir -p "$USER_HOME/.icewm" "$USER_HOME/.config/pcmanfm/default"
 
 # Always re-point IceWM startup at the system script
