@@ -94,9 +94,11 @@ def install_app(
 
     def _retry() -> tuple[bool, str, dict[str, Any]]:
         try:
+            # WebKit needs several apt attempts after clean/update repairs
+            tries = 3 if any("webkit" in p for p in pkgs) else 2
             r = install_packages(
                 pkgs,
-                max_tries=1,
+                max_tries=tries,
                 no_recommends=True,
                 update_first=True,
             )
