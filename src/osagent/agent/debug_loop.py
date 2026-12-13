@@ -74,13 +74,16 @@ def classify_error(text: str, *, diagnosis: list[str] | None = None) -> str:
         )
     ):
         return "low_space"
+    # Do NOT match bare "lock_present" — Debian lock *files* always exist;
+    # that was misclassifying every failure as apt_lock (webkit never retried).
     if any(
         s in blob
         for s in (
             "could not get lock",
             "unable to acquire the dpkg frontend lock",
-            "is another process",
-            "lock_present",
+            "is another process using it",
+            "lock_held ",
+            "dpkg frontend lock",
         )
     ):
         return "apt_lock"
@@ -117,6 +120,13 @@ def classify_error(text: str, *, diagnosis: list[str] | None = None) -> str:
             "network is unreachable",
             "failed to fetch",
             "connection failed",
+            "hash sum mismatch",
+            "undetermined error",
+            "connection timed out",
+            "error writing to output file",
+            "write error",
+            "still missing: libwebkit",
+            "still missing: libjavascriptcore",
         )
     ):
         return "network"
@@ -239,14 +249,25 @@ _DEFAULT_REPAIRS: dict[str, list[str]] = {
     "stale_log": ["fix_stale_apt_logs", "dpkg_configure", "apt_fix_broken"],
     "readonly_log": ["fix_stale_apt_logs", "dpkg_configure", "apt_fix_broken"],
     "low_space": ["df_report", "apt_clean", "fix_stale_apt_logs"],
-    "apt_lock": ["wait_locks", "clear_stale_locks", "dpkg_configure"],
+    "apt_lock": [
+        "wait_locks",
+        "clear_stale_locks",
+        "dpkg_configure",
+        "apt_update",
+    ],
     "dpkg_broken": [
         "fix_stale_apt_logs",
         "dpkg_configure",
         "apt_fix_broken",
         "apt_clean",
     ],
-    "network": ["network_ping", "ensure_apt_sources", "apt_update", "wait_locks"],
+    "network": [
+        "network_ping",
+        "ensure_apt_sources",
+        "apt_clean",
+        "apt_update",
+        "wait_locks",
+    ],
     # Real Debian packages "Unable to locate" → fix sources/indexes first
     "missing_package": ["ensure_apt_sources", "apt_update", "fix_stale_apt_logs"],
     "unknown": [
