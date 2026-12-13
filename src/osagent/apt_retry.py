@@ -200,14 +200,21 @@ def _ensure_apt_log_dir() -> Path:
 
 
 def _write_apt_conf(log_dir: Path) -> None:
-    """Drop-in apt config so Terminal/History never resolve to /var/log/apt."""
+    """Drop-in apt config: logs off broken /var/log/apt + no PDiffs (MergeList fix)."""
+    archives = apt_archives_dir()
     body = (
         f'Dir::Log "{log_dir}";\n'
         f'Dir::Log::Terminal "{log_dir / "term.log"}";\n'
         f'Dir::Log::History "{log_dir / "history.log"}";\n'
         f'DPkg::Log "{log_dir / "dpkg.log"}";\n'
+        f'Dir::Cache::Archives "{archives}";\n'
         'APT::Get::Assume-Yes "true";\n'
         'Dpkg::Use-Pty "0";\n'
+        # PDiffs leave truncated Packages files → MergeList / no Package: header
+        'Acquire::PDiffs "false";\n'
+        'Acquire::Retries "3";\n'
+        'APT::Get::List-Cleanup "true";\n'
+        'Acquire::Languages "none";\n'
     )
     try:
         _APT_CONF.write_text(body, encoding="utf-8")
@@ -231,8 +238,8 @@ def apt_archives_dir() -> Path:
 
 def _apt_log_opts() -> list[str]:
     log_dir = _ensure_apt_log_dir()
-    _write_apt_conf(log_dir)
     archives = apt_archives_dir()
+    _write_apt_conf(log_dir)
     # Absolute paths — relative Terminal= still breaks when conf.d sets absolutes
     return [
         "-o",
@@ -243,9 +250,16 @@ def _apt_log_opts() -> list[str]:
         f"Dir::Log::History={log_dir / 'history.log'}",
         "-o",
         f"DPkg::Log={log_dir / 'dpkg.log'}",
-        # Keep .debs off broken overlay /var/cache when possible
         "-o",
         f"Dir::Cache::Archives={archives}",
+        "-o",
+        "Acquire::PDiffs=false",
+        "-o",
+        "Acquire::Retries=3",
+        "-o",
+        "APT::Get::List-Cleanup=true",
+        "-o",
+        "Acquire::Languages=none",
     ]
 
 
@@ -650,68 +664,83 @@ def _is_offline_live_source_line(ln: str) -> bool:
     )
 
 
+def _is_updates_suite_line(ln: str) -> bool:
+    """Active deb line for *-updates (often the MergeList failure suite)."""
+    s = ln.lstrip()
+    if not s or s.startswith("#"):
+        return False
+    low = s.lower()
+    if not low.startswith("deb"):
+        return False
+    # bookworm-updates / trixie-updates / stable-updates
+    return bool(re.search(r"\b[a-z0-9]+-updates\b", low))
+
+
+def _picosoul_debian_sources_body(codename: str) -> str:
+    """
+    Minimal online sources — main + security only.
+
+    Intentionally omit *-updates: that suite's Packages index is what keeps
+    corrupting on PicoSoul live (MergeList / no Package: header). WebKit and
+    normal apps are in main; security is enough for patches.
+    """
+    return (
+        f"# Managed by PicoSoul — main+security only (no *-updates; avoids MergeList)\n"
+        f"deb http://deb.debian.org/debian {codename} main contrib non-free non-free-firmware\n"
+        f"deb http://security.debian.org/debian-security {codename}-security main contrib non-free non-free-firmware\n"
+    )
+
+
 def ensure_debian_apt_sources() -> InstallAttempt:
     """
-    Ensure live USB can install packages from deb.debian.org.
+    Ensure live USB can install from deb.debian.org (main+security).
 
-    PicoSoul often boots with cdrom-only / live-medium apt sources. Small
-    packages may still install from a partial online index while large ones
-    like libwebkit2gtk-4.1-0 fail on version skew against the ISO pool.
+    Disables live-ISO / cdrom / *-updates lines that break apt indexes.
     """
     notes: list[str] = []
-    # Disable ISO / live-medium lines (and drop dedicated live-media list files)
+    prefix = _apt_prefix()
+
     for path in list(_iter_apt_source_files()):
         name_low = path.name.lower()
         if "live-media" in name_low or "debian-live" in name_low:
-            prefix = _apt_prefix()
             code, _, _ = _run([*prefix, "rm", "-f", str(path)], timeout=10)
             if code == 0:
                 notes.append(f"removed {path.name}")
             continue
+        # Our managed file — rewrite cleanly below
+        if path.name == _PICOSOUL_DEBIAN_LIST.name:
+            continue
         raw = _read_text(path)
         if not raw:
             continue
-        if not any(_is_offline_live_source_line(ln) for ln in raw.splitlines()):
-            # still comment classic cdrom: if present
-            if "cdrom:" not in raw.lower() and "/run/live/medium" not in raw.lower():
-                continue
         lines: list[str] = []
         changed = False
         for ln in raw.splitlines(keepends=True):
-            if _is_offline_live_source_line(ln):
-                lines.append("# " + ln if not ln.lstrip().startswith("#") else ln)
-                changed = True
+            if _is_offline_live_source_line(ln) or _is_updates_suite_line(ln):
+                if not ln.lstrip().startswith("#"):
+                    lines.append("# " + ln)
+                    changed = True
+                else:
+                    lines.append(ln)
             else:
                 lines.append(ln)
         if changed and _write_root_file(path, "".join(lines)):
-            notes.append(f"disabled live/cdrom in {path.name}")
-
-    if debian_online_sources_present():
-        detail = "debian online sources ok"
-        if notes:
-            detail = "; ".join(notes) + "; " + detail
-        return InstallAttempt(0, "ensure_apt_sources", True, detail)
+            notes.append(f"sanitized {path.name}")
 
     codename = _debian_codename()
-    body = (
-        f"# Managed by PicoSoul — online Debian mirrors for live apt\n"
-        f"deb http://deb.debian.org/debian {codename} main contrib non-free non-free-firmware\n"
-        f"deb http://deb.debian.org/debian {codename}-updates main contrib non-free non-free-firmware\n"
-        f"deb http://security.debian.org/debian-security {codename}-security main contrib non-free non-free-firmware\n"
-    )
-    if not _write_root_file(_PICOSOUL_DEBIAN_LIST, body):
+    body = _picosoul_debian_sources_body(codename)
+    if _write_root_file(_PICOSOUL_DEBIAN_LIST, body):
+        notes.append(f"wrote {_PICOSOUL_DEBIAN_LIST.name} ({codename} main+security)")
+    else:
         main = Path("/etc/apt/sources.list")
-        existing = _read_text(main)
-        if not _write_root_file(main, existing.rstrip() + "\n" + body):
+        if not _write_root_file(main, body):
             return InstallAttempt(
                 0,
                 "ensure_apt_sources",
                 False,
                 "could not write Debian apt sources (need root)",
             )
-        notes.append("appended mirrors to sources.list")
-    else:
-        notes.append(f"wrote {_PICOSOUL_DEBIAN_LIST.name} ({codename})")
+        notes.append("wrote sources.list (main+security)")
 
     ok = debian_online_sources_present()
     return InstallAttempt(
@@ -769,47 +798,85 @@ def apt_lists_corrupt_reason() -> str | None:
 
 def fix_corrupt_apt_lists() -> InstallAttempt:
     """
-    Wipe broken apt package indexes and recreate the lists dir.
+    Hard-reset /var/lib/apt/lists (never touch dpkg status).
 
     Classic live-USB failure:
       E: Encountered a section with no Package: header
       E: Problem with MergeList ..._Packages
     """
     prefix = _apt_prefix()
-    lists = Path("/var/lib/apt/lists")
     reason = apt_lists_corrupt_reason() or "force refresh"
     bits = [f"reason={reason}"]
 
-    # Remove indexes (keep directory). Never touch dpkg status.
+    # Nuclear wipe of indexes + partials (apt recreates on update)
     script = (
-        "mkdir -p /var/lib/apt/lists/partial && "
-        "find /var/lib/apt/lists -mindepth 1 -maxdepth 1 "
-        "! -name partial ! -name lock -exec rm -rf {} + 2>/dev/null; "
-        "rm -f /var/lib/apt/lists/lock /var/lib/apt/lists/partial/lock 2>/dev/null; "
+        "rm -rf /var/lib/apt/lists /var/lib/apt/lists.d 2>/dev/null; "
         "mkdir -p /var/lib/apt/lists/partial; "
+        "chmod 755 /var/lib/apt/lists /var/lib/apt/lists/partial; "
         "true"
     )
     code, out, err = _run([*prefix, "bash", "-lc", script], timeout=60)
-    bits.append("wiped /var/lib/apt/lists" if code == 0 else f"wipe exit {code}")
-    if err:
+    bits.append("reset /var/lib/apt/lists" if code == 0 else f"wipe exit {code}")
+    if (err or "").strip():
         bits.append((err or "")[:120])
 
-    # Also clear any partial .deb that may be HTML error pages
-    for archives in (apt_archives_dir(), Path("/var/cache/apt/archives")):
-        try:
-            for deb in archives.glob("*.deb"):
-                try:
-                    head = deb.read_bytes()[:20]
-                except OSError:
-                    continue
-                if head.lstrip().startswith((b"<", b"!")):
-                    _run([*prefix, "rm", "-f", str(deb)], timeout=10)
-                    bits.append(f"removed junk {deb.name}")
-        except OSError:
-            pass
+    still = apt_lists_corrupt_reason()
+    if still:
+        bits.append(f"still_bad={still}")
+        # Delete any leftover *_Packages by name
+        _run(
+            [
+                *prefix,
+                "bash",
+                "-lc",
+                "rm -f /var/lib/apt/lists/*_Packages /var/lib/apt/lists/*_Packages.* "
+                "/var/lib/apt/lists/partial/* 2>/dev/null; true",
+            ],
+            timeout=30,
+        )
 
-    ok = code == 0
+    ok = code == 0 and apt_lists_corrupt_reason() is None
     return InstallAttempt(0, "fix_corrupt_apt_lists", ok, "; ".join(bits))
+
+
+def apt_update_healthy(*, force_lists_reset: bool = False) -> InstallAttempt:
+    """
+    Single clean path: sanitize sources → optional list wipe → apt-get update.
+
+    If bookworm-updates (or any) MergeList returns, sources already omit *-updates
+    and PDiffs are off, so a wipe + update should yield parseable indexes.
+    """
+    notes: list[str] = []
+    src = ensure_debian_apt_sources()
+    notes.append(src.detail)
+
+    need_wipe = force_lists_reset or bool(apt_lists_corrupt_reason())
+    if need_wipe:
+        wiped = fix_corrupt_apt_lists()
+        notes.append(wiped.detail)
+
+    att = repair_step("apt_update")
+    notes.append(att.detail[:200] if att.detail else ("update ok" if att.ok else "update fail"))
+
+    if looks_like_corrupt_lists(att.detail or "") or apt_lists_corrupt_reason():
+        notes.append("post-update corrupt — wipe + update again")
+        fix_corrupt_apt_lists()
+        # Ensure updates suite still disabled (other list files may have been restored)
+        ensure_debian_apt_sources()
+        att = repair_step("apt_update")
+        notes.append(att.detail[:200] if att.detail else "")
+
+    # Final gate: if lists still unreadable, fail clearly
+    corrupt = apt_lists_corrupt_reason()
+    ok = corrupt is None and not looks_like_corrupt_lists(att.detail or "")
+    if corrupt:
+        notes.append(f"FAIL {corrupt}")
+    return InstallAttempt(
+        0,
+        "apt_update_healthy",
+        ok or att.ok and corrupt is None,
+        "; ".join(n for n in notes if n)[:800],
+    )
 
 
 def repair_step(step: str) -> InstallAttempt:
@@ -910,161 +977,9 @@ def _install_once(
 
 
 def install_heavy_package(name: str, *, on_progress: Any | None = None) -> InstallReport:
-    """
-    Hardened install for large packages (libwebkit2gtk-4.1-0) on live USB.
-
-    1) Fix sources (disable live ISO pool)
-    2) apt update + normal install into PicoSoul apt-archives dir
-    3) Fallback: download-only then install from local .debs
-    """
-    pkgs = expand_packages([name])
-    report = InstallReport(ok=False, message="", packages=pkgs)
-    attempts: list[InstallAttempt] = []
-
-    def _prog(msg: str) -> None:
-        if on_progress:
-            try:
-                on_progress(msg)
-            except Exception:
-                pass
-        print(f"  {msg}", flush=True)
-
-    attempts.append(repair_var_log_apt())
-    attempts.append(ensure_debian_apt_sources())
-    _prog(f"apt sources: {attempts[-1].detail}")
-
-    # Proactive: wipe MergeList corruption before update
-    corrupt = apt_lists_corrupt_reason()
-    if corrupt:
-        _prog(f"corrupt apt lists detected ({corrupt}) — wiping…")
-        attempts.append(fix_corrupt_apt_lists())
-
-    att_u = repair_step("apt_update")
-    attempts.append(att_u)
-    if not att_u.ok or looks_like_corrupt_lists(att_u.detail or ""):
-        _prog("apt update failed/corrupt — wipe lists and retry update…")
-        attempts.append(fix_corrupt_apt_lists())
-        att_u = repair_step("apt_update")
-        attempts.append(att_u)
-        if not att_u.ok:
-            _prog(f"apt update warning: {(att_u.detail or '')[:200]}")
-
-    if all(_pkg_installed(p) for p in pkgs):
-        report.ok = True
-        report.installed = list(pkgs)
-        report.message = f"Already installed: {', '.join(pkgs)}"
-        report.attempts = attempts
-        return report
-
-    _prog(f"apt-get install {name}…")
-    ok, detail = _install_once(pkgs, no_recommends=True, stream=True)
-    attempts.append(InstallAttempt(1, f"install {name}", ok, detail[-600:]))
-    if ok and _pkg_installed(name):
-        report.ok = True
-        report.installed = [name]
-        report.message = f"Installed {name}"
-        report.attempts = attempts
-        return report
-
-    # MergeList corruption → wipe + update + retry once before download-only
-    if looks_like_corrupt_lists(detail):
-        _prog("MergeList corrupt — wiping apt lists and retrying install…")
-        attempts.append(fix_corrupt_apt_lists())
-        attempts.append(repair_step("apt_update"))
-        ok, detail = _install_once(pkgs, no_recommends=True, stream=True)
-        attempts.append(InstallAttempt(1, f"install {name} after wipe", ok, detail[-600:]))
-        if ok and _pkg_installed(name):
-            report.ok = True
-            report.installed = [name]
-            report.message = f"Installed {name} after fixing apt lists"
-            report.attempts = attempts
-            return report
-
-    # Fallback: download into our archives dir, then install from files
-    archives = apt_archives_dir()
-    _prog(f"download-only into {archives} then local install…")
-    prefix = _apt_prefix()
-    dl_cmd = [
-        *prefix,
-        "apt-get",
-        *_apt_log_opts(),
-        "install",
-        "-y",
-        "--download-only",
-        "--no-install-recommends",
-        "--",
-        name,
-    ]
-    code, out, err = _run(dl_cmd, timeout=1200, capture=True)
-    blob = ((err or "") + "\n" + (out or "")).strip()
-    if looks_like_corrupt_lists(blob):
-        attempts.append(fix_corrupt_apt_lists())
-        attempts.append(repair_step("apt_update"))
-        code, out, err = _run(dl_cmd, timeout=1200, capture=True)
-        blob = ((err or "") + "\n" + (out or "")).strip()
-    attempts.append(
-        InstallAttempt(2, "download-only", code == 0, blob[-600:] or f"exit {code}")
-    )
-    if code != 0:
-        report.attempts = attempts
-        report.message = (
-            f"Still missing: {name}. Last apt error: {(detail or blob)[:700]}"
-        )
-        return report
-
-    # Install whatever .debs landed in archives (webkit + deps)
-    debs = sorted(archives.glob("*.deb"))
-    if not debs:
-        # Default apt archives location as secondary
-        debs = sorted(Path("/var/cache/apt/archives").glob("*webkit*.deb"))
-        debs += sorted(Path("/var/cache/apt/archives").glob("*javascriptcore*.deb"))
-    if not debs:
-        report.attempts = attempts
-        report.message = (
-            f"Still missing: {name}. Download-only reported OK but no .deb in {archives}"
-        )
-        return report
-
-    _prog(f"apt-get install {len(debs)} local .deb(s)…")
-    inst_cmd = [
-        *prefix,
-        "apt-get",
-        *_apt_log_opts(),
-        "install",
-        "-y",
-        "--no-install-recommends",
-        "--",
-        *[str(p) for p in debs],
-    ]
-    code2, out2, err2 = _run(inst_cmd, timeout=900, capture=True)
-    blob2 = ((err2 or "") + "\n" + (out2 or "")).strip()
-    ok2 = code2 == 0 and _pkg_installed(name)
-    attempts.append(
-        InstallAttempt(3, "install-local-debs", ok2, blob2[-600:] or f"exit {code2}")
-    )
-    report.attempts = attempts
-    if ok2:
-        report.ok = True
-        report.installed = [name]
-        report.message = f"Installed {name} via local .deb cache"
-        return report
-
-    # Last resort: dpkg -i + apt -f
-    _prog("dpkg -i + apt-get -f install…")
-    _run([*prefix, "dpkg", *_dpkg_log_args(), "-i", "--", *[str(p) for p in debs]], timeout=600)
-    repair_step("apt_fix_broken")
-    if _pkg_installed(name):
-        report.ok = True
-        report.installed = [name]
-        report.message = f"Installed {name} via dpkg -i"
-        report.attempts = attempts
-        return report
-
-    report.message = (
-        f"Still missing: {name}. Last apt error: "
-        f"{(blob2 or detail or blob)[:700]}"
-    )
-    return report
+    """Compat wrapper — same path as install_packages (no duplicate download-only)."""
+    _ = on_progress
+    return install_packages([name], max_tries=5, no_recommends=True, update_first=True)
 
 
 def install_packages(
@@ -1117,40 +1032,24 @@ def install_packages(
         att0 = InstallAttempt(0, "fix_stale_apt_logs", False, f"OSError: {exc}")
     attempts.append(att0)
 
-    # Live USB: empty/cdrom apt sources → every package looks "Unable to locate"
-    try:
-        att_src = ensure_debian_apt_sources()
-    except OSError as exc:
-        att_src = InstallAttempt(0, "ensure_apt_sources", False, f"OSError: {exc}")
-    attempts.append(att_src)
-    if live and att_src.detail:
-        print(f"  apt sources: {att_src.detail[:200]}", flush=True)
-
-    # Truncated Packages indexes → MergeList / "no Package: header"
-    try:
-        corrupt = apt_lists_corrupt_reason()
-    except OSError:
-        corrupt = None
-    if corrupt:
-        if live:
-            print(f"  corrupt apt lists ({corrupt}) — wiping…", flush=True)
-        attempts.append(fix_corrupt_apt_lists())
-
     if update_first:
         if live:
-            print("  apt-get update…", flush=True)
-        att = repair_step("apt_update")
-        att.n = 0
-        attempts.append(att)
-        if not att.ok or looks_like_corrupt_lists(att.detail or ""):
-            if live:
-                print("  apt update produced bad lists — wipe + retry…", flush=True)
+            print("  preparing apt (sources + indexes)…", flush=True)
+        try:
+            att_prep = apt_update_healthy(
+                force_lists_reset=bool(apt_lists_corrupt_reason())
+            )
+        except OSError as exc:
+            att_prep = InstallAttempt(0, "apt_update_healthy", False, f"OSError: {exc}")
+        attempts.append(att_prep)
+        if live:
+            print(f"  apt: {att_prep.detail[:240]}", flush=True)
+        if not att_prep.ok:
+            # One more forced reset
             attempts.append(fix_corrupt_apt_lists())
+            attempts.append(ensure_debian_apt_sources())
             att = repair_step("apt_update")
-            att.n = 0
             attempts.append(att)
-        if live and not att.ok:
-            print(f"  apt update warning: {(att.detail or '')[:200]}", flush=True)
 
     try:
         pending = [p for p in pkgs if not _pkg_installed(p)]
