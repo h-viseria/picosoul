@@ -51,6 +51,18 @@ def build_tools() -> list[Tool]:
             platforms=("linux",),
         ),
         Tool(
+            id="linux.system.hardware_report",
+            description=(
+                "Windows-style system information: CPU, RAM, GPU, disks, "
+                "motherboard/product, and OS summary. Use for 'system info', "
+                "'hardware details', 'about this PC', 'my specs'."
+            ),
+            parameters={"type": "object", "properties": {}},
+            confirm=ConfirmLevel.NONE,
+            handler=_hardware_report,
+            platforms=("linux",),
+        ),
+        Tool(
             id="linux.system.home",
             description=(
                 "Show the current user's home folder. On WSL also reports the "
@@ -708,6 +720,199 @@ def _system_info(_args: dict) -> ToolResult:
             "home": home,
             "uname": uname,
             "uptime": up,
+        },
+    )
+
+
+def _read_sysfs(path: str) -> str:
+    try:
+        p = Path(path)
+        if p.is_file():
+            return p.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _meminfo_kb(key: str) -> int | None:
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith(key + ":"):
+                parts = line.split()
+                return int(parts[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _hardware_report(_args: dict) -> ToolResult:
+    """CPU / RAM / GPU / disks / machine — akin to Windows System Information."""
+    # --- OS / machine ---
+    pretty = ""
+    os_release = Path("/etc/os-release")
+    if os_release.is_file():
+        for line in os_release.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("PRETTY_NAME="):
+                pretty = line.split("=", 1)[1].strip().strip('"')
+                break
+    host = _read_sysfs("/etc/hostname")
+    if not host and Path("/etc/hostname").is_file():
+        try:
+            host = Path("/etc/hostname").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            host = ""
+    _, uname, _ = run_cmd(["uname", "-rm"], timeout=5)
+    _, uptime, _ = run_cmd(["uptime", "-p"], timeout=5)
+    vendor = _read_sysfs("/sys/class/dmi/id/sys_vendor")
+    product = _read_sysfs("/sys/class/dmi/id/product_name")
+    board = _read_sysfs("/sys/class/dmi/id/board_name")
+    bios = _read_sysfs("/sys/class/dmi/id/bios_version")
+
+    # --- CPU ---
+    cpu_model = ""
+    cpu_cores_logical = 0
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("model name") and not cpu_model:
+                cpu_model = line.split(":", 1)[1].strip()
+            if line.startswith("processor"):
+                cpu_cores_logical += 1
+    except OSError:
+        pass
+    _, nproc, _ = run_cmd(["nproc"], timeout=5)
+    if nproc.strip().isdigit():
+        cpu_cores_logical = int(nproc.strip())
+    load = ""
+    try:
+        load = " ".join(Path("/proc/loadavg").read_text(encoding="utf-8").split()[:3])
+    except OSError:
+        pass
+
+    # --- RAM ---
+    mem_total = _meminfo_kb("MemTotal")
+    mem_avail = _meminfo_kb("MemAvailable") or _meminfo_kb("MemFree")
+    swap_total = _meminfo_kb("SwapTotal")
+    swap_free = _meminfo_kb("SwapFree")
+
+    def _gib(kb: int | None) -> str:
+        if kb is None:
+            return "?"
+        return f"{kb / (1024 * 1024):.1f} GB"
+
+    ram_line = f"{_gib(mem_avail)} available / {_gib(mem_total)} total"
+    if swap_total and swap_total > 0:
+        ram_line += f"  |  swap {_gib(swap_free)} free / {_gib(swap_total)}"
+
+    # --- GPU ---
+    gpus: list[str] = []
+    code, lspci, _ = run_cmd(["lspci"], timeout=10)
+    if code == 0 and lspci:
+        for ln in lspci.splitlines():
+            low = ln.lower()
+            if any(k in low for k in ("vga", "3d", "display")):
+                # "00:02.0 VGA compatible controller: Intel ..."
+                gpus.append(ln.split(":", 2)[-1].strip() if ln.count(":") >= 2 else ln.strip())
+    if not gpus:
+        # Fallback: DRM card names
+        drm = Path("/sys/class/drm")
+        if drm.is_dir():
+            try:
+                for card in sorted(drm.glob("card[0-9]")):
+                    if not card.name.startswith("card") or "-" in card.name:
+                        continue
+                    for cand in (
+                        card / "device" / "label",
+                        card / "device" / "vendor",
+                    ):
+                        pass
+                    uevent = card / "device" / "uevent"
+                    driver = ""
+                    if uevent.is_file():
+                        for ul in uevent.read_text(encoding="utf-8", errors="replace").splitlines():
+                            if ul.startswith("DRIVER="):
+                                driver = ul.split("=", 1)[1]
+                    gpus.append(f"{card.name}" + (f" ({driver})" if driver else ""))
+            except OSError:
+                pass
+    gpu_line = "; ".join(gpus) if gpus else "not detected (no lspci / DRM)"
+
+    # --- Disks ---
+    disks: list[str] = []
+    code, lsblk, _ = run_cmd(
+        ["lsblk", "-dn", "-o", "NAME,SIZE,TYPE,MODEL,TRAN"],
+        timeout=10,
+    )
+    if code == 0 and lsblk:
+        for ln in lsblk.splitlines():
+            parts = ln.split(None, 4)
+            if len(parts) < 3:
+                continue
+            name, size, typ = parts[0], parts[1], parts[2]
+            if typ not in {"disk", "rom"}:
+                continue
+            model = parts[3] if len(parts) > 3 else ""
+            tran = parts[4] if len(parts) > 4 else ""
+            extra = " ".join(x for x in (model, tran) if x and x != "-").strip()
+            disks.append(f"/dev/{name}  {size}" + (f"  {extra}" if extra else ""))
+    if not disks:
+        _, df_out, _ = run_cmd(
+            ["df", "-h", "-x", "tmpfs", "-x", "devtmpfs", "-x", "squashfs"],
+            timeout=8,
+        )
+        if df_out:
+            disks.append(df_out.strip()[:800])
+
+    # --- Root mount free ---
+    root_free = ""
+    try:
+        st = os.statvfs("/")
+        total = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        root_free = f"{free / 1e9:.1f} GB free / {total / 1e9:.1f} GB on /"
+    except OSError:
+        pass
+
+    machine = " ".join(x for x in (vendor, product) if x).strip() or "unknown"
+    if board and board not in machine:
+        machine = f"{machine}  (board: {board})" if machine != "unknown" else f"board: {board}"
+
+    lines = [
+        "System Information",
+        f"  OS:          {pretty or 'Linux'}  ({uname or '?'})",
+        f"  Computer:    {machine}",
+        f"  Hostname:    {host or '?'}",
+        f"  BIOS:        {bios or 'n/a'}",
+        f"  Uptime:      {uptime or 'n/a'}",
+        f"  CPU:         {cpu_model or 'unknown'}  ({cpu_cores_logical or '?'} logical cores)",
+        f"  Load:        {load or 'n/a'}",
+        f"  Memory:      {ram_line}",
+        f"  GPU:         {gpu_line}",
+        f"  Disks:       {disks[0] if disks else 'n/a'}",
+    ]
+    for d in disks[1:]:
+        lines.append(f"               {d}")
+    if root_free:
+        lines.append(f"  Storage:     {root_free}")
+
+    msg = "\n".join(lines)
+    return ToolResult(
+        ok=True,
+        message=msg,
+        data={
+            "os": pretty,
+            "hostname": host,
+            "machine": {"vendor": vendor, "product": product, "board": board, "bios": bios},
+            "cpu": {"model": cpu_model, "logical_cores": cpu_cores_logical, "loadavg": load},
+            "memory": {
+                "total_kb": mem_total,
+                "available_kb": mem_avail,
+                "swap_total_kb": swap_total,
+                "swap_free_kb": swap_free,
+            },
+            "gpu": gpus,
+            "disks": disks,
+            "root": root_free,
+            "uptime": uptime,
         },
     )
 
