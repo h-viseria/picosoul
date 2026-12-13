@@ -72,9 +72,12 @@ def install_app(
         return ToolResult(ok=True, message=report_msg, data=report_data)
 
     from osagent.agent.debug_loop import classify_error
+    from osagent.apt_retry import likely_real_debian_packages
 
-    # Unknown package name won't be fixed by network/lock repairs
-    if classify_error(report_msg) == "missing_package":
+    err_class = classify_error(report_msg)
+    # Typos → fail fast. Real Debian pkgs that "can't be located" → almost always
+    # empty/cdrom apt sources on live USB — still run debug_loop (sources+update).
+    if err_class == "missing_package" and not likely_real_debian_packages(pkgs):
         return ToolResult(
             ok=False,
             message=report_msg,
@@ -95,7 +98,7 @@ def install_app(
                 pkgs,
                 max_tries=1,
                 no_recommends=True,
-                update_first=False,
+                update_first=True,
             )
             return r.ok, r.message, report_to_dict(r)
         except OSError as exc:
