@@ -87,6 +87,18 @@ def classify_error(text: str, *, diagnosis: list[str] | None = None) -> str:
         )
     ):
         return "apt_lock"
+    # Truncated/corrupt apt indexes (common on live USB after partial update)
+    if any(
+        s in blob
+        for s in (
+            "mergelist",
+            "section with no package: header",
+            "no package: header",
+            "package lists or status file could not be parsed",
+            "corrupt_apt_lists",
+        )
+    ):
+        return "corrupt_lists"
     if any(
         s in blob
         for s in (
@@ -217,6 +229,11 @@ def apply_repair(repair_id: str) -> DebugStep:
 
             att = repair_step("ensure_apt_sources")
             return DebugStep(0, repair_id, att.ok, att.detail, "missing_package")
+        if repair_id == "fix_corrupt_apt_lists":
+            from osagent.apt_retry import repair_step
+
+            att = repair_step("fix_corrupt_apt_lists")
+            return DebugStep(0, repair_id, att.ok, att.detail, "corrupt_lists")
         if repair_id == "df_report":
             code, out, err = _run(["df", "-h", "/", "/var", "/tmp"], timeout=20)
             return DebugStep(
@@ -254,6 +271,12 @@ _DEFAULT_REPAIRS: dict[str, list[str]] = {
         "clear_stale_locks",
         "dpkg_configure",
         "apt_update",
+    ],
+    "corrupt_lists": [
+        "fix_corrupt_apt_lists",
+        "ensure_apt_sources",
+        "apt_update",
+        "apt_clean",
     ],
     "dpkg_broken": [
         "fix_stale_apt_logs",
