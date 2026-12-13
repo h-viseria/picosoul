@@ -470,6 +470,52 @@ $cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentag
 """,
     },
     {
+        "id": "windows.system.hardware_report",
+        "description": (
+            "Windows System Information style overview: CPU, RAM, GPU, disks, "
+            "motherboard, OS. Use for 'system info', 'about this PC', 'my specs'."
+        ),
+        "confirm": "none",
+        "timeout": 60,
+        "result": "text",
+        "defaults": {},
+        "parameters": {"type": "object", "properties": {}},
+        "success_message": "System Information",
+        "script": r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$cs = Get-CimInstance Win32_ComputerSystem
+$os = Get-CimInstance Win32_OperatingSystem
+$bios = Get-CimInstance Win32_BIOS
+$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+$gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object {{ $_.Name }})
+$disks = @(Get-CimInstance Win32_DiskDrive | ForEach-Object {{
+  '{{0}}  {{1:N1}} GB  {{2}}' -f $_.Model, ($_.Size/1GB), $_.InterfaceType
+}})
+$vols = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object {{
+  '{{0}}  {{1:N1}} GB free / {{2:N1}} GB' -f $_.DeviceID, ($_.FreeSpace/1GB), ($_.Size/1GB)
+}})
+$lines = @(
+  'System Information',
+  ('  OS:          {{0}} ({{1}})' -f $os.Caption, $os.Version),
+  ('  Computer:    {{0}} {{1}}' -f $cs.Manufacturer, $cs.Model),
+  ('  Hostname:    {{0}}' -f $env:COMPUTERNAME),
+  ('  BIOS:        {{0}}' -f $bios.SMBIOSBIOSVersion),
+  ('  CPU:         {{0}}  ({{1}} cores / {{2}} logical)' -f $cpu.Name, $cpu.NumberOfCores, $cpu.NumberOfLogicalProcessors),
+  ('  Memory:      {{0:N1}} GB free / {{1:N1}} GB total' -f ($os.FreePhysicalMemory/1MB), ($os.TotalVisibleMemorySize/1MB)),
+  ('  GPU:         {{0}}' -f ($(if ($gpus) {{ $gpus -join '; ' }} else {{ 'n/a' }})))
+)
+if ($disks.Count -gt 0) {{
+  $lines += ('  Disks:       {{0}}' -f $disks[0])
+  for ($i = 1; $i -lt $disks.Count; $i++) {{ $lines += ('               {{0}}' -f $disks[$i]) }}
+}}
+if ($vols.Count -gt 0) {{
+  $lines += ('  Volumes:     {{0}}' -f $vols[0])
+  for ($i = 1; $i -lt $vols.Count; $i++) {{ $lines += ('               {{0}}' -f $vols[$i]) }}
+}}
+$lines -join "`n"
+""",
+    },
+    {
         "id": "windows.system.storage_report",
         "description": "Explain disk usage by drive (free/total).",
         "confirm": "none",
