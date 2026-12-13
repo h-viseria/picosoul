@@ -1743,9 +1743,14 @@ def _install_picosurf(
 
     from osagent.agent.app_installer import install_app
 
+    # WebKit first (largest / most failure-prone). Other deps often already succeed
+    # while webkit alone fails — do not hide that behind a batch install.
+    webkit = "libwebkit2gtk-4.1-0"
+    other = [p for p in PICOSURF_RUNTIME_DEPS if p != webkit]
+    print(f"  Installing {webkit} (large download; may take several minutes)…", flush=True)
     deps = install_app(
-        list(PICOSURF_RUNTIME_DEPS),
-        max_tries=3,
+        [webkit],
+        max_tries=5,
         max_debug_steps=10,
         update_first=True,
         on_progress=lambda m: print(f"  {m}", flush=True),
@@ -1754,12 +1759,28 @@ def _install_picosurf(
         print(f"  Runtime deps failed: {deps.message}")
         print(
             "  PicoSurf needs libwebkit2gtk-4.1-0 from Debian (Bookworm+). "
-            "If apt said 'Unable to locate package', online sources were missing "
-            "— reconnect Wi‑Fi and say 'fix it' or 'install picosurf' again.",
+            "Check Wi‑Fi; say 'fix it' to retry. "
+            "If apt keeps failing, try: sudo apt-get install -y libwebkit2gtk-4.1-0",
             flush=True,
         )
-        _PICOSURF_LAST_ERROR = deps.message or "runtime deps failed"
+        _PICOSURF_LAST_ERROR = deps.message or "libwebkit2gtk-4.1-0 install failed"
         return None
+    if other:
+        rest = install_app(
+            other,
+            max_tries=3,
+            max_debug_steps=6,
+            update_first=False,
+            on_progress=lambda m: print(f"  {m}", flush=True),
+        )
+        if not rest.ok:
+            print(f"  Warning: extra PicoSurf deps: {rest.message}", flush=True)
+            # WebKit is the hard requirement — continue if it is present
+            from osagent.apt_retry import pkg_installed
+
+            if not pkg_installed(webkit):
+                _PICOSURF_LAST_ERROR = rest.message or "runtime deps failed"
+                return None
 
     dest_dir = _portable_write_dir() or Path("/tmp")
     try:
