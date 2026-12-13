@@ -329,6 +329,8 @@ def seed_command_catalog(tool_specs: list[dict[str, str]] | None = None) -> dict
         ("web.open", "Open URL in browser"),
         ("web.search", "Web search in browser"),
         ("web.fetch", "Fetch web text for LLM answers"),
+        ("linux.system.hardware_report", "CPU/RAM/GPU/disk system information"),
+        ("windows.system.hardware_report", "CPU/RAM/GPU/disk system information"),
     ]
     out: dict[str, Any] = {}
     for tid, desc in builtins:
