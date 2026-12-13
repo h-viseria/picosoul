@@ -72,6 +72,7 @@ _ROUTING_WINDOWS = """Routing hints (Windows):
 - volume up/down → windows.volume.adjust; volume N% → windows.volume.set_percent
 - reset/restore volume → windows.volume.reset
 - tell/show battery|uptime|disk|brightness|volume → matching status tool
+- system info / about this PC / hardware / my specs → windows.system.hardware_report
 - CLI only: 'start audio' / 'stop audio' for Vosk (not a tool)
 - live facts / prices / news / "what is the current…" → web.fetch (LLM answers from page text). Never curl/grep.
 - open site in browser → web.open; browser search UI → web.search
@@ -84,7 +85,8 @@ _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never wind
 - Prefer catalog/intents over LLM for everyday admin (disk, packages, services, firewall, mounts, docker, health).
 - live facts / prices (gold, FX) / news / "what is the current…" → web.fetch {{"query":"…"}}. NEVER linux.shell.run curl/wget/grep for this.
 - open website in browser → web.open; open search page for user to read → web.search
-- system info / uptime / disk / memory / cpu → linux.system.* / linux.disk.free / files.disk_free / linux.memory.status
+- system info / about this PC / hardware / my specs → linux.system.hardware_report (CPU, RAM, GPU, disks)
+- OS/kernel only → linux.system.info; uptime / disk / memory → linux.system.uptime / linux.disk.free / linux.memory.status
 - health / storage / memory / cpu reports → linux.system.health_report|storage_report|memory_report|cpu_report
 - battery → linux.battery.status; bluetooth → linux.bluetooth.list; printers → linux.printers.*
 - brightness / resolution / contrast → linux.display.* ONLY (not windows.display.*)
