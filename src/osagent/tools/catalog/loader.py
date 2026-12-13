@@ -241,7 +241,7 @@ def _make_handler(entry: dict[str, Any]) -> Callable[[dict[str, Any]], ToolResul
                 )
             return ToolResult(
                 ok=True,
-                message=(out.strip()[:1000] or "ok"),
+                message=(out.strip()[:4000] or "ok"),
                 data={"stdout": out.strip(), "command_id": entry["id"]},
             )
         except Exception as exc:  # noqa: BLE001
