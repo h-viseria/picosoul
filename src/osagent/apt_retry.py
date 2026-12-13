@@ -58,6 +58,25 @@ _VAR_LOG_APT_BIND = Path("/tmp/picosoul-var-log-apt")
 _APT_CONF = Path("/tmp/picosoul-apt.conf")
 _CLASSIC_APT_LOG = Path("/var/log/apt")
 _CLASSIC_TERM = Path("/var/log/apt/term.log")
+_PICOSOUL_DEBIAN_LIST = Path("/etc/apt/sources.list.d/picosoul-debian.list")
+
+# Packages that definitely exist on Debian Bookworm — "Unable to locate" almost
+# always means empty/cdrom-only apt sources, not a typo.
+_KNOWN_DEBIAN_PKGS = frozenset(
+    {
+        "libwebkit2gtk-4.1-0",
+        "libgtk-3-0",
+        "libayatana-appindicator3-1",
+        "librsvg2-2",
+        "ca-certificates",
+        "curl",
+        "wget",
+        "firefox-esr",
+        "vlc",
+        "evince",
+        "eog",
+    }
+)
 
 
 @dataclass
@@ -451,6 +470,171 @@ def diagnose() -> list[str]:
     return notes
 
 
+def _debian_codename() -> str:
+    path = Path("/etc/os-release")
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    except OSError:
+        raw = ""
+    for line in raw.splitlines():
+        if line.startswith("VERSION_CODENAME="):
+            return line.split("=", 1)[1].strip().strip('"') or "bookworm"
+    return "bookworm"
+
+
+def _iter_apt_source_files() -> list[Path]:
+    out: list[Path] = []
+    main = Path("/etc/apt/sources.list")
+    if main.is_file():
+        out.append(main)
+    d = Path("/etc/apt/sources.list.d")
+    if d.is_dir():
+        try:
+            for p in sorted(d.iterdir()):
+                if p.suffix in {".list", ".sources"} and p.is_file():
+                    out.append(p)
+        except OSError:
+            pass
+    return out
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def debian_online_sources_present() -> bool:
+    """True when apt is configured for online Debian (not only cdrom)."""
+    blob = "\n".join(_read_text(p) for p in _iter_apt_source_files())
+    if not blob.strip():
+        return False
+    # Active (non-comment) deb line pointing at Debian mirrors
+    for ln in blob.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        low = s.lower()
+        if low.startswith("deb ") or low.startswith("uris:"):
+            if any(
+                m in low
+                for m in (
+                    "deb.debian.org",
+                    "ftp.debian.org",
+                    "security.debian.org",
+                    "cdn-fastly.deb.debian.org",
+                    "mirror.debian.org",
+                )
+            ):
+                return True
+    return False
+
+
+def likely_real_debian_packages(packages: list[str] | tuple[str, ...] | None) -> bool:
+    """True if these look like real Debian packages (not user typos)."""
+    pkgs = [p for p in (packages or []) if p]
+    if not pkgs:
+        return False
+    if any(p in _KNOWN_DEBIAN_PKGS for p in pkgs):
+        return True
+    # lib* / gir1.2-* from Debian are almost never typos when apt can't locate them
+    if all(re.match(r"^(lib|gir1\.2-|fonts-|python3-)", p) for p in pkgs):
+        return True
+    return False
+
+
+def _write_root_file(path: Path, text: str) -> bool:
+    """Write file as root (direct write or sudo bash redirect)."""
+    import shlex
+
+    prefix = _apt_prefix()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not prefix:
+            path.write_text(text, encoding="utf-8")
+            return True
+    except OSError:
+        pass
+    code, _, _ = run_cmd(
+        [
+            *prefix,
+            "bash",
+            "-lc",
+            f"printf %s {shlex.quote(text)} > {shlex.quote(str(path))}",
+        ],
+        timeout=15,
+        env=_env(),
+    )
+    return code == 0 and bool(_read_text(path).strip())
+
+
+def ensure_debian_apt_sources() -> InstallAttempt:
+    """
+    Ensure live USB can install packages from deb.debian.org.
+
+    PicoSoul often boots with cdrom-only or empty apt sources after overlay
+    resets — then every real package looks like 'Unable to locate package'.
+    """
+    notes: list[str] = []
+    # Comment out cdrom lines so apt does not wait for the ISO
+    for path in _iter_apt_source_files():
+        raw = _read_text(path)
+        if not raw or "cdrom:" not in raw.lower():
+            continue
+        lines: list[str] = []
+        changed = False
+        for ln in raw.splitlines(keepends=True):
+            stripped = ln.lstrip()
+            active_cdrom = (
+                not stripped.startswith("#")
+                and "cdrom:" in stripped.lower()
+                and stripped.lower().startswith("deb")
+            )
+            if active_cdrom:
+                lines.append("# " + ln)
+                changed = True
+            else:
+                lines.append(ln)
+        if changed and _write_root_file(path, "".join(lines)):
+            notes.append(f"disabled cdrom in {path.name}")
+
+    if debian_online_sources_present():
+        detail = "debian online sources ok"
+        if notes:
+            detail = "; ".join(notes) + "; " + detail
+        return InstallAttempt(0, "ensure_apt_sources", True, detail)
+
+    codename = _debian_codename()
+    body = (
+        f"# Managed by PicoSoul — online Debian mirrors for live apt\n"
+        f"deb http://deb.debian.org/debian {codename} main contrib non-free non-free-firmware\n"
+        f"deb http://deb.debian.org/debian {codename}-updates main contrib non-free non-free-firmware\n"
+        f"deb http://security.debian.org/debian-security {codename}-security main contrib non-free non-free-firmware\n"
+    )
+    if not _write_root_file(_PICOSOUL_DEBIAN_LIST, body):
+        main = Path("/etc/apt/sources.list")
+        existing = _read_text(main)
+        if not _write_root_file(main, existing.rstrip() + "\n" + body):
+            return InstallAttempt(
+                0,
+                "ensure_apt_sources",
+                False,
+                "could not write Debian apt sources (need root)",
+            )
+        notes.append("appended mirrors to sources.list")
+    else:
+        notes.append(f"wrote {_PICOSOUL_DEBIAN_LIST.name} ({codename})")
+
+    ok = debian_online_sources_present()
+    return InstallAttempt(
+        0,
+        "ensure_apt_sources",
+        ok,
+        "; ".join(notes) if notes else ("ok" if ok else "sources still missing"),
+    )
+
+
 def repair_step(step: str) -> InstallAttempt:
     prefix = _apt_prefix()
     try:
@@ -459,6 +643,8 @@ def repair_step(step: str) -> InstallAttempt:
             return InstallAttempt(0, step, True, "waited for locks")
         if step in {"fix_readonly_logs", "fix_stale_apt_logs"}:
             return repair_var_log_apt()
+        if step == "ensure_apt_sources":
+            return ensure_debian_apt_sources()
         if step == "clear_stale_locks":
             running = False
             for pat in ("apt-get", "apt", "dpkg", "unattended-upgr"):
@@ -567,6 +753,7 @@ def install_packages(
     live = bool(sys.stdin.isatty()) if stream is None else bool(stream)
 
     repair_cycle = [
+        "ensure_apt_sources",
         "fix_stale_apt_logs",
         "dpkg_configure",
         "apt_fix_broken",
@@ -587,6 +774,15 @@ def install_packages(
     except OSError as exc:
         att0 = InstallAttempt(0, "fix_stale_apt_logs", False, f"OSError: {exc}")
     attempts.append(att0)
+
+    # Live USB: empty/cdrom apt sources → every package looks "Unable to locate"
+    try:
+        att_src = ensure_debian_apt_sources()
+    except OSError as exc:
+        att_src = InstallAttempt(0, "ensure_apt_sources", False, f"OSError: {exc}")
+    attempts.append(att_src)
+    if live and att_src.detail:
+        print(f"  apt sources: {att_src.detail[:200]}", flush=True)
 
     if update_first:
         if live:
