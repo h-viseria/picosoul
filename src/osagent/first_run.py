@@ -1454,6 +1454,7 @@ PICOSURF_RUNTIME_DEPS: tuple[str, ...] = (
     "librsvg2-2",
     "ca-certificates",
 )
+_PICOSURF_LAST_ERROR: str = ""
 
 
 def _picosurf_bin_present() -> bool:
@@ -1699,9 +1700,12 @@ def _install_picosurf(
     force: bool = False,
 ) -> str | None:
     """Download PicoSurf .deb + WebKitGTK runtime deps, install. Returns binary path."""
+    global _PICOSURF_LAST_ERROR
+    _PICOSURF_LAST_ERROR = ""
     ask = sys.stdin.isatty() if interactive is None else bool(interactive)
     if package_manager() != "apt":
         print("  apt not available — cannot install PicoSurf.")
+        _PICOSURF_LAST_ERROR = "apt not available"
         return None
     if _picosurf_bin_present() and not force:
         hit = which("picosurf") or "/usr/bin/picosurf"
@@ -1716,6 +1720,7 @@ def _install_picosurf(
     ):
         _hint_connect_network()
         print("  Also need GitHub reachability for the PicoSurf .deb.")
+        _PICOSURF_LAST_ERROR = "network/GitHub not reachable for PicoSurf .deb"
         return None
     if not _persistence_active():
         print("  Warning: no persistence — PicoSurf may reset on reboot.")
@@ -1728,18 +1733,32 @@ def _install_picosurf(
     # Runtime deps (WebKitGTK 4.1 required by Tauri). Skip _apt_install
     # so we do not re-prompt for persistence / network.
     print("  Installing PicoSurf runtime deps (WebKitGTK)…", flush=True)
+    try:
+        from osagent.apt_retry import ensure_debian_apt_sources
+
+        src = ensure_debian_apt_sources()
+        print(f"  apt sources: {src.detail}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  (apt sources check: {exc})", flush=True)
+
     from osagent.agent.app_installer import install_app
 
     deps = install_app(
         list(PICOSURF_RUNTIME_DEPS),
         max_tries=3,
-        max_debug_steps=8,
+        max_debug_steps=10,
         update_first=True,
         on_progress=lambda m: print(f"  {m}", flush=True),
     )
     if not deps.ok:
         print(f"  Runtime deps failed: {deps.message}")
-        print("  PicoSurf needs libwebkit2gtk-4.1-0 (Bookworm+).")
+        print(
+            "  PicoSurf needs libwebkit2gtk-4.1-0 from Debian (Bookworm+). "
+            "If apt said 'Unable to locate package', online sources were missing "
+            "— reconnect Wi‑Fi and say 'fix it' or 'install picosurf' again.",
+            flush=True,
+        )
+        _PICOSURF_LAST_ERROR = deps.message or "runtime deps failed"
         return None
 
     dest_dir = _portable_write_dir() or Path("/tmp")
@@ -1772,9 +1791,11 @@ def _install_picosurf(
             deb.unlink(missing_ok=True)
         except OSError:
             pass
+        _PICOSURF_LAST_ERROR = f"PicoSurf .deb download failed: {(err or out or '')[:300]}"
         return None
 
     if not _install_local_deb(deb):
+        _PICOSURF_LAST_ERROR = "dpkg/apt install of PicoSurf .deb failed"
         return None
     hit = which("picosurf")
     if not hit:
@@ -1807,13 +1828,21 @@ def install_picosurf_app(
 
     hit = _install_picosurf(interactive=interactive, force=force)
     if not hit:
+        detail = _PICOSURF_LAST_ERROR
+        msg = (
+            "PicoSurf install failed (network, deps, or .deb). "
+            "Needs GitHub + libwebkit2gtk-4.1-0 from Debian apt."
+        )
+        if detail:
+            msg = f"{msg}\nDetail: {detail[:500]}"
         return ToolResult(
             ok=False,
-            message=(
-                "PicoSurf install failed (network, deps, or .deb). "
-                "Needs GitHub + libwebkit2gtk-4.1-0."
-            ),
-            data={"packages": ["pico-surf"], "via": "picosurf_deb"},
+            message=msg,
+            data={
+                "packages": ["pico-surf"],
+                "via": "picosurf_deb",
+                "deps_error": detail or None,
+            },
         )
     bundle = next(b for b in BUNDLES if b.id == "browser")
     try:
