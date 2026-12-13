@@ -202,6 +202,11 @@ def apply_repair(repair_id: str) -> DebugStep:
 
             att = repair_step("apt_update")
             return DebugStep(0, repair_id, att.ok, att.detail, "network")
+        if repair_id == "ensure_apt_sources":
+            from osagent.apt_retry import repair_step
+
+            att = repair_step("ensure_apt_sources")
+            return DebugStep(0, repair_id, att.ok, att.detail, "missing_package")
         if repair_id == "df_report":
             code, out, err = _run(["df", "-h", "/", "/var", "/tmp"], timeout=20)
             return DebugStep(
@@ -241,10 +246,11 @@ _DEFAULT_REPAIRS: dict[str, list[str]] = {
         "apt_fix_broken",
         "apt_clean",
     ],
-    "network": ["network_ping", "apt_update", "wait_locks"],
-    # No useful repairs — wrong name / already gone (caller should fail fast)
-    "missing_package": [],
+    "network": ["network_ping", "ensure_apt_sources", "apt_update", "wait_locks"],
+    # Real Debian packages "Unable to locate" → fix sources/indexes first
+    "missing_package": ["ensure_apt_sources", "apt_update", "fix_stale_apt_logs"],
     "unknown": [
+        "ensure_apt_sources",
         "fix_stale_apt_logs",
         "dpkg_configure",
         "apt_fix_broken",
@@ -319,18 +325,30 @@ def run_debug_loop(
     if on_step:
         on_step(obs)
 
-    # Wrong package name / already absent — do not burn debug[1]…debug[10]
-    if error_class == "missing_package" or not plan:
-        return DebugReport(
-            ok=False,
-            message=(
-                last_msg
-                if error_class != "missing_package"
-                else (
+    # Typos / unknown names — fail fast. Known Debian pkgs still get sources+update.
+    if error_class == "missing_package":
+        try:
+            from osagent.apt_retry import likely_real_debian_packages
+
+            real = likely_real_debian_packages(packages)
+        except Exception:
+            real = False
+        if not real or not plan:
+            return DebugReport(
+                ok=False,
+                message=(
                     "Package not found or not installed — "
                     "check the name (e.g. brave→brave-browser, picosurf→pico-surf)."
-                )
-            ),
+                ),
+                steps=steps,
+                repairs_applied=repairs_applied,
+                error_class=error_class,
+                data=last_data,
+            )
+    elif not plan:
+        return DebugReport(
+            ok=False,
+            message=last_msg,
             steps=steps,
             repairs_applied=repairs_applied,
             error_class=error_class,
