@@ -1742,29 +1742,37 @@ def _install_picosurf(
         print(f"  (apt sources check: {exc})", flush=True)
 
     from osagent.agent.app_installer import install_app
+    from osagent.apt_retry import install_heavy_package, pkg_installed
 
-    # WebKit first (largest / most failure-prone). Other deps often already succeed
-    # while webkit alone fails — do not hide that behind a batch install.
+    # WebKit first via hardened path (disable live-ISO apt pool + dedicated
+    # archive dir under /var/lib/picosoul — NOT $HOME/Downloads).
     webkit = "libwebkit2gtk-4.1-0"
     other = [p for p in PICOSURF_RUNTIME_DEPS if p != webkit]
     print(f"  Installing {webkit} (large download; may take several minutes)…", flush=True)
-    deps = install_app(
-        [webkit],
-        max_tries=5,
-        max_debug_steps=10,
-        update_first=True,
+    heavy = install_heavy_package(
+        webkit,
         on_progress=lambda m: print(f"  {m}", flush=True),
     )
-    if not deps.ok:
-        print(f"  Runtime deps failed: {deps.message}")
-        print(
-            "  PicoSurf needs libwebkit2gtk-4.1-0 from Debian (Bookworm+). "
-            "Check Wi‑Fi; say 'fix it' to retry. "
-            "If apt keeps failing, try: sudo apt-get install -y libwebkit2gtk-4.1-0",
-            flush=True,
+    if not heavy.ok and not pkg_installed(webkit):
+        # Fall back to generic install_app / debug_loop once
+        print(f"  Hardened webkit path failed: {heavy.message}", flush=True)
+        deps = install_app(
+            [webkit],
+            max_tries=5,
+            max_debug_steps=10,
+            update_first=True,
+            on_progress=lambda m: print(f"  {m}", flush=True),
         )
-        _PICOSURF_LAST_ERROR = deps.message or "libwebkit2gtk-4.1-0 install failed"
-        return None
+        if not deps.ok and not pkg_installed(webkit):
+            print(f"  Runtime deps failed: {deps.message}")
+            print(
+                "  PicoSurf needs libwebkit2gtk-4.1-0 from Debian (Bookworm+). "
+                "Not related to Downloads/home folders — apt uses "
+                "/var/lib/picosoul/apt-archives. Check Wi‑Fi; say 'fix it'.",
+                flush=True,
+            )
+            _PICOSURF_LAST_ERROR = deps.message or heavy.message or "webkit failed"
+            return None
     if other:
         rest = install_app(
             other,
@@ -1775,18 +1783,20 @@ def _install_picosurf(
         )
         if not rest.ok:
             print(f"  Warning: extra PicoSurf deps: {rest.message}", flush=True)
-            # WebKit is the hard requirement — continue if it is present
-            from osagent.apt_retry import pkg_installed
-
             if not pkg_installed(webkit):
                 _PICOSURF_LAST_ERROR = rest.message or "runtime deps failed"
                 return None
 
-    dest_dir = _portable_write_dir() or Path("/tmp")
+    # PicoSurf .deb: system cache only — never user Downloads / home layout
+    dest_dir = Path("/var/lib/picosoul/cache")
     try:
         dest_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
-        dest_dir = Path("/tmp")
+        dest_dir = Path("/tmp/picosoul-cache")
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            dest_dir = Path("/tmp")
     deb = dest_dir / PICOSURF_DEB_NAME
     # Always re-fetch on force so we do not reuse a stale local copy
     if force and deb.is_file():
