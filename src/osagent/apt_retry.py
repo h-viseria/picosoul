@@ -473,6 +473,10 @@ def diagnose() -> list[str]:
     if broken:
         notes.append(f"STALE_OR_BAD_LOG /var/log/apt: {broken}")
 
+    corrupt = apt_lists_corrupt_reason()
+    if corrupt:
+        notes.append(f"corrupt_apt_lists: {corrupt}")
+
     for lock in (
         "/var/lib/dpkg/lock-frontend",
         "/var/lib/dpkg/lock",
@@ -718,6 +722,96 @@ def ensure_debian_apt_sources() -> InstallAttempt:
     )
 
 
+def looks_like_corrupt_lists(text: str) -> bool:
+    t = (text or "").lower()
+    return any(
+        s in t
+        for s in (
+            "mergelist",
+            "section with no package: header",
+            "no package: header",
+            "package lists or status file could not be parsed",
+        )
+    )
+
+
+def apt_lists_corrupt_reason() -> str | None:
+    """Return a short reason if /var/lib/apt/lists looks unparseable."""
+    lists = Path("/var/lib/apt/lists")
+    if not lists.is_dir():
+        return None
+    try:
+        files = list(lists.glob("*_Packages"))
+    except OSError as exc:
+        return f"lists unreadable: {exc}"
+    for path in files:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size == 0:
+            return f"empty list {path.name}"
+        try:
+            head = path.read_bytes()[:512]
+        except OSError as exc:
+            return f"cannot read {path.name}: {exc}"
+        if head.lstrip().startswith((b"<", b"{")):
+            return f"HTML/JSON junk in {path.name} (corrupt download)"
+        # Sample a bit more for Package: headers
+        try:
+            sample = path.read_bytes()[:8192]
+        except OSError:
+            sample = head
+        if b"Package:" not in sample and size > 64:
+            return f"no Package: header in {path.name}"
+    return None
+
+
+def fix_corrupt_apt_lists() -> InstallAttempt:
+    """
+    Wipe broken apt package indexes and recreate the lists dir.
+
+    Classic live-USB failure:
+      E: Encountered a section with no Package: header
+      E: Problem with MergeList ..._Packages
+    """
+    prefix = _apt_prefix()
+    lists = Path("/var/lib/apt/lists")
+    reason = apt_lists_corrupt_reason() or "force refresh"
+    bits = [f"reason={reason}"]
+
+    # Remove indexes (keep directory). Never touch dpkg status.
+    script = (
+        "mkdir -p /var/lib/apt/lists/partial && "
+        "find /var/lib/apt/lists -mindepth 1 -maxdepth 1 "
+        "! -name partial ! -name lock -exec rm -rf {} + 2>/dev/null; "
+        "rm -f /var/lib/apt/lists/lock /var/lib/apt/lists/partial/lock 2>/dev/null; "
+        "mkdir -p /var/lib/apt/lists/partial; "
+        "true"
+    )
+    code, out, err = _run([*prefix, "bash", "-lc", script], timeout=60)
+    bits.append("wiped /var/lib/apt/lists" if code == 0 else f"wipe exit {code}")
+    if err:
+        bits.append((err or "")[:120])
+
+    # Also clear any partial .deb that may be HTML error pages
+    for archives in (apt_archives_dir(), Path("/var/cache/apt/archives")):
+        try:
+            for deb in archives.glob("*.deb"):
+                try:
+                    head = deb.read_bytes()[:20]
+                except OSError:
+                    continue
+                if head.lstrip().startswith((b"<", b"!")):
+                    _run([*prefix, "rm", "-f", str(deb)], timeout=10)
+                    bits.append(f"removed junk {deb.name}")
+        except OSError:
+            pass
+
+    ok = code == 0
+    return InstallAttempt(0, "fix_corrupt_apt_lists", ok, "; ".join(bits))
+
+
 def repair_step(step: str) -> InstallAttempt:
     prefix = _apt_prefix()
     try:
@@ -728,6 +822,8 @@ def repair_step(step: str) -> InstallAttempt:
             return repair_var_log_apt()
         if step == "ensure_apt_sources":
             return ensure_debian_apt_sources()
+        if step == "fix_corrupt_apt_lists":
+            return fix_corrupt_apt_lists()
         if step == "clear_stale_locks":
             running = False
             for pat in ("apt-get", "apt", "dpkg", "unattended-upgr"):
@@ -836,10 +932,22 @@ def install_heavy_package(name: str, *, on_progress: Any | None = None) -> Insta
     attempts.append(repair_var_log_apt())
     attempts.append(ensure_debian_apt_sources())
     _prog(f"apt sources: {attempts[-1].detail}")
+
+    # Proactive: wipe MergeList corruption before update
+    corrupt = apt_lists_corrupt_reason()
+    if corrupt:
+        _prog(f"corrupt apt lists detected ({corrupt}) — wiping…")
+        attempts.append(fix_corrupt_apt_lists())
+
     att_u = repair_step("apt_update")
     attempts.append(att_u)
-    if not att_u.ok:
-        _prog(f"apt update warning: {(att_u.detail or '')[:200]}")
+    if not att_u.ok or looks_like_corrupt_lists(att_u.detail or ""):
+        _prog("apt update failed/corrupt — wipe lists and retry update…")
+        attempts.append(fix_corrupt_apt_lists())
+        att_u = repair_step("apt_update")
+        attempts.append(att_u)
+        if not att_u.ok:
+            _prog(f"apt update warning: {(att_u.detail or '')[:200]}")
 
     if all(_pkg_installed(p) for p in pkgs):
         report.ok = True
@@ -858,6 +966,20 @@ def install_heavy_package(name: str, *, on_progress: Any | None = None) -> Insta
         report.attempts = attempts
         return report
 
+    # MergeList corruption → wipe + update + retry once before download-only
+    if looks_like_corrupt_lists(detail):
+        _prog("MergeList corrupt — wiping apt lists and retrying install…")
+        attempts.append(fix_corrupt_apt_lists())
+        attempts.append(repair_step("apt_update"))
+        ok, detail = _install_once(pkgs, no_recommends=True, stream=True)
+        attempts.append(InstallAttempt(1, f"install {name} after wipe", ok, detail[-600:]))
+        if ok and _pkg_installed(name):
+            report.ok = True
+            report.installed = [name]
+            report.message = f"Installed {name} after fixing apt lists"
+            report.attempts = attempts
+            return report
+
     # Fallback: download into our archives dir, then install from files
     archives = apt_archives_dir()
     _prog(f"download-only into {archives} then local install…")
@@ -875,6 +997,11 @@ def install_heavy_package(name: str, *, on_progress: Any | None = None) -> Insta
     ]
     code, out, err = _run(dl_cmd, timeout=1200, capture=True)
     blob = ((err or "") + "\n" + (out or "")).strip()
+    if looks_like_corrupt_lists(blob):
+        attempts.append(fix_corrupt_apt_lists())
+        attempts.append(repair_step("apt_update"))
+        code, out, err = _run(dl_cmd, timeout=1200, capture=True)
+        blob = ((err or "") + "\n" + (out or "")).strip()
     attempts.append(
         InstallAttempt(2, "download-only", code == 0, blob[-600:] or f"exit {code}")
     )
@@ -967,6 +1094,7 @@ def install_packages(
     live = bool(sys.stdin.isatty()) if stream is None else bool(stream)
 
     repair_cycle = [
+        "fix_corrupt_apt_lists",
         "ensure_apt_sources",
         "fix_stale_apt_logs",
         "dpkg_configure",
@@ -998,12 +1126,29 @@ def install_packages(
     if live and att_src.detail:
         print(f"  apt sources: {att_src.detail[:200]}", flush=True)
 
+    # Truncated Packages indexes → MergeList / "no Package: header"
+    try:
+        corrupt = apt_lists_corrupt_reason()
+    except OSError:
+        corrupt = None
+    if corrupt:
+        if live:
+            print(f"  corrupt apt lists ({corrupt}) — wiping…", flush=True)
+        attempts.append(fix_corrupt_apt_lists())
+
     if update_first:
         if live:
             print("  apt-get update…", flush=True)
         att = repair_step("apt_update")
         att.n = 0
         attempts.append(att)
+        if not att.ok or looks_like_corrupt_lists(att.detail or ""):
+            if live:
+                print("  apt update produced bad lists — wipe + retry…", flush=True)
+            attempts.append(fix_corrupt_apt_lists())
+            att = repair_step("apt_update")
+            att.n = 0
+            attempts.append(att)
         if live and not att.ok:
             print(f"  apt update warning: {(att.detail or '')[:200]}", flush=True)
 
@@ -1060,6 +1205,14 @@ def install_packages(
             report.diagnosis = diagnose()
         except OSError as exc:
             report.diagnosis.append(f"diagnose_error: {exc}")
+
+        if looks_like_corrupt_lists(detail):
+            att = fix_corrupt_apt_lists()
+            att.n = try_n
+            attempts.append(att)
+            att = repair_step("apt_update")
+            att.n = try_n
+            attempts.append(att)
 
         if _looks_stale_or_bad_log(detail) or any(
             "STALE_OR_BAD_LOG" in d for d in report.diagnosis
