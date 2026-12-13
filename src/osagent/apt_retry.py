@@ -400,6 +400,39 @@ def is_missing_package_error(text: str) -> bool:
     )
 
 
+def _apt_lock_held(path: str) -> bool:
+    """True only when another process holds the apt/dpkg flock (not mere file presence)."""
+    # fuser exits 0 when something has the file open
+    for argv in (
+        [*_apt_prefix(), "fuser", "-v", path],
+        ["fuser", path],
+    ):
+        try:
+            code, out, err = _run(argv, timeout=8)
+        except OSError:
+            continue
+        blob = ((out or "") + "\n" + (err or "")).strip()
+        if code == 0 and blob:
+            # fuser prints PIDs; ignore empty noise
+            if re.search(r"\b\d{2,}\b", blob):
+                return True
+    # Non-blocking flock probe (works when we can open the lock file)
+    try:
+        import fcntl
+
+        fd = os.open(path, os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
 def diagnose() -> list[str]:
     notes: list[str] = []
     for mount in ("/", "/var", "/var/cache/apt", "/tmp"):
@@ -426,8 +459,11 @@ def diagnose() -> list[str]:
         "/var/lib/apt/lists/lock",
     ):
         try:
-            if Path(lock).exists():
-                notes.append(f"lock_present {lock}")
+            if not Path(lock).exists():
+                continue
+            # Lock *files* always exist on Debian — only report when held.
+            if _apt_lock_held(lock):
+                notes.append(f"lock_held {lock}")
         except OSError as exc:
             notes.append(f"lock_check {lock}: {exc}")
 
@@ -713,15 +749,19 @@ def _install_once(
     if no_recommends:
         cmd.append("--no-install-recommends")
     cmd.extend(["--", *packages])
+    # Large stacks (webkit) need more than 15 minutes on slow Wi‑Fi
+    timeout = 1200 if any("webkit" in p for p in packages) else 900
     try:
-        # Stream to the TTY during interactive first-run so apt does not look hung
-        code, out, err = _run(cmd, timeout=900, capture=not stream)
-        if stream:
-            return code == 0, (
-                f"apt-get install exited {code}" if code != 0 else "OK"
-            )
+        # Always capture stdout/stderr so failures are diagnosable. Streaming
+        # mode used to discard output → Last error became useless "apt-.".
+        code, out, err = _run(cmd, timeout=timeout, capture=True)
         blob = ((err or "") + "\n" + (out or "")).strip()
-        return code == 0, blob[-1200:]
+        if stream and blob:
+            # Show tail live so long installs do not look hung
+            print(blob[-2500:], flush=True)
+        if code == 0:
+            return True, "OK"
+        return False, blob[-2000:] or f"apt-get install exited {code}"
     except OSError as exc:
         return False, f"OSError: {exc}"
 
@@ -806,7 +846,11 @@ def install_packages(
         return report
 
     try_n = 0
-    one_by_one = len(pending) > 1 and any(p.startswith("libreoffice") for p in pending)
+    # Large / fragile packages: never batch (webkit pulls javascriptcore etc.)
+    one_by_one = len(pending) > 1 and any(
+        p.startswith("libreoffice") or "webkit" in p or "javascriptcore" in p
+        for p in pending
+    )
 
     while try_n < max_tries and pending:
         try_n += 1
@@ -899,20 +943,23 @@ def install_packages(
         )
         return report
 
-    diag = "; ".join(report.diagnosis[:8]) if report.diagnosis else ""
     last = ""
     for a in reversed(attempts):
-        if a.detail and (not a.ok or "stale" in a.detail.lower() or "OSError" in a.detail):
-            if not a.ok or not last:
+        if a.detail and not a.ok:
+            last = a.detail
+            break
+    if not last:
+        for a in reversed(attempts):
+            if a.detail:
                 last = a.detail
-            if not a.ok:
                 break
+    # Put the apt error first — diagnosis used to bury it past the 400-char trim
     report.ok = False
     report.message = (
-        f"Install incomplete after {try_n} tries. "
-        f"Installed: {', '.join(installed) or '(none)'}. "
         f"Still missing: {', '.join(still)}. "
-        f"Diagnosis: {diag}. Last error: {last[:400]}"
+        f"Last apt error: {(last or 'unknown')[:700]}. "
+        f"Installed: {', '.join(installed) or '(none)'} "
+        f"after {try_n} try(ies)."
     )
     return report
 
