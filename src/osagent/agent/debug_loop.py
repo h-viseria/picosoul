@@ -273,8 +273,8 @@ _DEFAULT_REPAIRS: dict[str, list[str]] = {
         "apt_update",
     ],
     "corrupt_lists": [
+        "ensure_apt_sources",  # drop *-updates first
         "fix_corrupt_apt_lists",
-        "ensure_apt_sources",
         "apt_update",
         "apt_clean",
     ],
