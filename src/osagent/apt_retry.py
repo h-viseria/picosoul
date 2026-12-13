@@ -59,6 +59,9 @@ _APT_CONF = Path("/tmp/picosoul-apt.conf")
 _CLASSIC_APT_LOG = Path("/var/log/apt")
 _CLASSIC_TERM = Path("/var/log/apt/term.log")
 _PICOSOUL_DEBIAN_LIST = Path("/etc/apt/sources.list.d/picosoul-debian.list")
+# apt .deb downloads — never $HOME/Downloads (home layout is user files only)
+_PICOSOUL_APT_ARCHIVES = Path("/var/lib/picosoul/apt-archives")
+_PICOSOUL_APT_ARCHIVES_TMP = Path("/tmp/picosoul-apt-archives")
 
 # Packages that definitely exist on Debian Bookworm — "Unable to locate" almost
 # always means empty/cdrom-only apt sources, not a typo.
@@ -212,9 +215,24 @@ def _write_apt_conf(log_dir: Path) -> None:
         pass
 
 
+def apt_archives_dir() -> Path:
+    """Writable dir for .deb downloads — never user Downloads/home layout."""
+    for cand in (_PICOSOUL_APT_ARCHIVES, _PICOSOUL_APT_ARCHIVES_TMP, Path("/tmp")):
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            probe = cand / ".write_probe"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            return cand
+        except OSError:
+            continue
+    return Path("/tmp")
+
+
 def _apt_log_opts() -> list[str]:
     log_dir = _ensure_apt_log_dir()
     _write_apt_conf(log_dir)
+    archives = apt_archives_dir()
     # Absolute paths — relative Terminal= still breaks when conf.d sets absolutes
     return [
         "-o",
@@ -225,6 +243,9 @@ def _apt_log_opts() -> list[str]:
         f"Dir::Log::History={log_dir / 'history.log'}",
         "-o",
         f"DPkg::Log={log_dir / 'dpkg.log'}",
+        # Keep .debs off broken overlay /var/cache when possible
+        "-o",
+        f"Dir::Cache::Archives={archives}",
     ]
 
 
@@ -605,35 +626,61 @@ def _write_root_file(path: Path, text: str) -> bool:
     return code == 0 and bool(_read_text(path).strip())
 
 
+def _is_offline_live_source_line(ln: str) -> bool:
+    """True for active apt lines that point at the live ISO (breaks big packages)."""
+    s = ln.lstrip()
+    if not s or s.startswith("#"):
+        return False
+    low = s.lower()
+    if not (low.startswith("deb") or low.startswith("uris:")):
+        return False
+    return any(
+        m in low
+        for m in (
+            "cdrom:",
+            "file:/run/live/medium",
+            "file:/lib/live/mount",
+            "file:/cdrom",
+            "/run/live/medium",
+        )
+    )
+
+
 def ensure_debian_apt_sources() -> InstallAttempt:
     """
     Ensure live USB can install packages from deb.debian.org.
 
-    PicoSoul often boots with cdrom-only or empty apt sources after overlay
-    resets — then every real package looks like 'Unable to locate package'.
+    PicoSoul often boots with cdrom-only / live-medium apt sources. Small
+    packages may still install from a partial online index while large ones
+    like libwebkit2gtk-4.1-0 fail on version skew against the ISO pool.
     """
     notes: list[str] = []
-    # Comment out cdrom lines so apt does not wait for the ISO
-    for path in _iter_apt_source_files():
-        raw = _read_text(path)
-        if not raw or "cdrom:" not in raw.lower():
+    # Disable ISO / live-medium lines (and drop dedicated live-media list files)
+    for path in list(_iter_apt_source_files()):
+        name_low = path.name.lower()
+        if "live-media" in name_low or "debian-live" in name_low:
+            prefix = _apt_prefix()
+            code, _, _ = _run([*prefix, "rm", "-f", str(path)], timeout=10)
+            if code == 0:
+                notes.append(f"removed {path.name}")
             continue
+        raw = _read_text(path)
+        if not raw:
+            continue
+        if not any(_is_offline_live_source_line(ln) for ln in raw.splitlines()):
+            # still comment classic cdrom: if present
+            if "cdrom:" not in raw.lower() and "/run/live/medium" not in raw.lower():
+                continue
         lines: list[str] = []
         changed = False
         for ln in raw.splitlines(keepends=True):
-            stripped = ln.lstrip()
-            active_cdrom = (
-                not stripped.startswith("#")
-                and "cdrom:" in stripped.lower()
-                and stripped.lower().startswith("deb")
-            )
-            if active_cdrom:
-                lines.append("# " + ln)
+            if _is_offline_live_source_line(ln):
+                lines.append("# " + ln if not ln.lstrip().startswith("#") else ln)
                 changed = True
             else:
                 lines.append(ln)
         if changed and _write_root_file(path, "".join(lines)):
-            notes.append(f"disabled cdrom in {path.name}")
+            notes.append(f"disabled live/cdrom in {path.name}")
 
     if debian_online_sources_present():
         detail = "debian online sources ok"
@@ -764,6 +811,133 @@ def _install_once(
         return False, blob[-2000:] or f"apt-get install exited {code}"
     except OSError as exc:
         return False, f"OSError: {exc}"
+
+
+def install_heavy_package(name: str, *, on_progress: Any | None = None) -> InstallReport:
+    """
+    Hardened install for large packages (libwebkit2gtk-4.1-0) on live USB.
+
+    1) Fix sources (disable live ISO pool)
+    2) apt update + normal install into PicoSoul apt-archives dir
+    3) Fallback: download-only then install from local .debs
+    """
+    pkgs = expand_packages([name])
+    report = InstallReport(ok=False, message="", packages=pkgs)
+    attempts: list[InstallAttempt] = []
+
+    def _prog(msg: str) -> None:
+        if on_progress:
+            try:
+                on_progress(msg)
+            except Exception:
+                pass
+        print(f"  {msg}", flush=True)
+
+    attempts.append(repair_var_log_apt())
+    attempts.append(ensure_debian_apt_sources())
+    _prog(f"apt sources: {attempts[-1].detail}")
+    att_u = repair_step("apt_update")
+    attempts.append(att_u)
+    if not att_u.ok:
+        _prog(f"apt update warning: {(att_u.detail or '')[:200]}")
+
+    if all(_pkg_installed(p) for p in pkgs):
+        report.ok = True
+        report.installed = list(pkgs)
+        report.message = f"Already installed: {', '.join(pkgs)}"
+        report.attempts = attempts
+        return report
+
+    _prog(f"apt-get install {name}…")
+    ok, detail = _install_once(pkgs, no_recommends=True, stream=True)
+    attempts.append(InstallAttempt(1, f"install {name}", ok, detail[-600:]))
+    if ok and _pkg_installed(name):
+        report.ok = True
+        report.installed = [name]
+        report.message = f"Installed {name}"
+        report.attempts = attempts
+        return report
+
+    # Fallback: download into our archives dir, then install from files
+    archives = apt_archives_dir()
+    _prog(f"download-only into {archives} then local install…")
+    prefix = _apt_prefix()
+    dl_cmd = [
+        *prefix,
+        "apt-get",
+        *_apt_log_opts(),
+        "install",
+        "-y",
+        "--download-only",
+        "--no-install-recommends",
+        "--",
+        name,
+    ]
+    code, out, err = _run(dl_cmd, timeout=1200, capture=True)
+    blob = ((err or "") + "\n" + (out or "")).strip()
+    attempts.append(
+        InstallAttempt(2, "download-only", code == 0, blob[-600:] or f"exit {code}")
+    )
+    if code != 0:
+        report.attempts = attempts
+        report.message = (
+            f"Still missing: {name}. Last apt error: {(detail or blob)[:700]}"
+        )
+        return report
+
+    # Install whatever .debs landed in archives (webkit + deps)
+    debs = sorted(archives.glob("*.deb"))
+    if not debs:
+        # Default apt archives location as secondary
+        debs = sorted(Path("/var/cache/apt/archives").glob("*webkit*.deb"))
+        debs += sorted(Path("/var/cache/apt/archives").glob("*javascriptcore*.deb"))
+    if not debs:
+        report.attempts = attempts
+        report.message = (
+            f"Still missing: {name}. Download-only reported OK but no .deb in {archives}"
+        )
+        return report
+
+    _prog(f"apt-get install {len(debs)} local .deb(s)…")
+    inst_cmd = [
+        *prefix,
+        "apt-get",
+        *_apt_log_opts(),
+        "install",
+        "-y",
+        "--no-install-recommends",
+        "--",
+        *[str(p) for p in debs],
+    ]
+    code2, out2, err2 = _run(inst_cmd, timeout=900, capture=True)
+    blob2 = ((err2 or "") + "\n" + (out2 or "")).strip()
+    ok2 = code2 == 0 and _pkg_installed(name)
+    attempts.append(
+        InstallAttempt(3, "install-local-debs", ok2, blob2[-600:] or f"exit {code2}")
+    )
+    report.attempts = attempts
+    if ok2:
+        report.ok = True
+        report.installed = [name]
+        report.message = f"Installed {name} via local .deb cache"
+        return report
+
+    # Last resort: dpkg -i + apt -f
+    _prog("dpkg -i + apt-get -f install…")
+    _run([*prefix, "dpkg", *_dpkg_log_args(), "-i", "--", *[str(p) for p in debs]], timeout=600)
+    repair_step("apt_fix_broken")
+    if _pkg_installed(name):
+        report.ok = True
+        report.installed = [name]
+        report.message = f"Installed {name} via dpkg -i"
+        report.attempts = attempts
+        return report
+
+    report.message = (
+        f"Still missing: {name}. Last apt error: "
+        f"{(blob2 or detail or blob)[:700]}"
+    )
+    return report
 
 
 def install_packages(
