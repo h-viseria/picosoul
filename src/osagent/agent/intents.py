@@ -340,6 +340,23 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
     ):
         return IntentMatch("system.llm.status", {}, "LLM status")
 
+    # Hardware / System Information (Windows + shared phrasing)
+    if re.search(
+        r"\b("
+        r"system\s+information|system\s+info|hardware\s+(?:info|details|report|specs?)|"
+        r"device\s+specs?|pc\s+specs?|my\s+specs?|machine\s+specs?|"
+        r"about\s+this\s+(?:pc|computer|machine|laptop|device)|"
+        r"what(?:'s|\s+is)\s+(?:my\s+)?(?:cpu|ram|gpu|hardware)|"
+        r"show\s+(?:my\s+)?hardware|hardware\s+summary"
+        r")\b",
+        lower,
+    ):
+        return IntentMatch(
+            f"{os_prefix}.system.hardware_report",
+            {},
+            "system information (hardware)",
+        )
+
     # System inventory
     if re.search(
         r"\b(refresh|rebuild|rescan|update)\b.*\b(inventory|app\s+map|app\s+index)\b",
@@ -897,9 +914,26 @@ def _match_linux_sysadmin(lower: str, *, raw: str = "") -> IntentMatch | None:
     ):
         return IntentMatch("linux.system.home", {}, "home folder")
 
-    # System info
+    # Hardware / System Information (CPU, RAM, GPU, disks) — before thin OS info
     if re.search(
-        r"\b(system\s+info|os\s+info|kernel\s+version|what\s+os|which\s+distro)\b|"
+        r"\b("
+        r"system\s+information|system\s+info|hardware\s+(?:info|details|report|specs?)|"
+        r"device\s+specs?|pc\s+specs?|my\s+specs?|machine\s+specs?|"
+        r"about\s+this\s+(?:pc|computer|machine|laptop|device)|"
+        r"what(?:'s|\s+is)\s+(?:my\s+)?(?:cpu|ram|gpu|hardware)|"
+        r"show\s+(?:my\s+)?hardware|hardware\s+summary"
+        r")\b",
+        lower,
+    ):
+        return IntentMatch(
+            "linux.system.hardware_report",
+            {},
+            "system information (hardware)",
+        )
+
+    # Thin OS / kernel only
+    if re.search(
+        r"\b(os\s+info|kernel\s+version|what\s+os|which\s+distro)\b|"
         rf"\b{_ASK}\b.*\b(os|distro|hostname|kernel)\b",
         lower,
     ):
