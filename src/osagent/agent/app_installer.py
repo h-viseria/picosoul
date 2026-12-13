@@ -189,6 +189,20 @@ def uninstall_app(
 
     def _remove_once(targets: list[str]) -> tuple[bool, str, dict[str, Any]]:
         prefix = apt_prefix()
+        try:
+            from osagent.apt_retry import (
+                apt_lists_corrupt_reason,
+                apt_update_healthy,
+                looks_like_corrupt_lists,
+                repair_var_log_apt,
+            )
+
+            repair_var_log_apt()
+            # Same MergeList break blocks remove/purge — heal indexes first
+            if apt_lists_corrupt_reason():
+                apt_update_healthy(force_lists_reset=True)
+        except Exception:
+            pass
         cmd = [
             *prefix,
             "apt-get",
@@ -198,14 +212,17 @@ def uninstall_app(
             "--",
             *targets,
         ]
-        try:
-            from osagent.apt_retry import repair_var_log_apt
-
-            repair_var_log_apt()
-        except Exception:
-            pass
         code, out, err = run_cmd(cmd, timeout=900, env=apt_env())
         blob = ((err or "") + "\n" + (out or "")).strip()
+        if looks_like_corrupt_lists(blob):
+            try:
+                from osagent.apt_retry import apt_update_healthy
+
+                apt_update_healthy(force_lists_reset=True)
+                code, out, err = run_cmd(cmd, timeout=900, env=apt_env())
+                blob = ((err or "") + "\n" + (out or "")).strip()
+            except Exception:
+                pass
         ok = code == 0
         # apt sometimes exits non-zero when some names are unknown but others removed
         if not ok and is_missing_package_error(blob):
