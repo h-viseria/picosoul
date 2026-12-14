@@ -1024,6 +1024,35 @@ def _match_linux_sysadmin(lower: str, *, raw: str = "") -> IntentMatch | None:
             f"{'purge' if purge else 'uninstall'} PicoSurf",
         )
 
+    # Goose CLI — official download_cli.sh (not apt); used by Deep Agent
+    _goose = r"(?:block[-_\s]+)?goose(?:\s*-?\s*cli)?"
+    if re.search(
+        rf"\b(?:reinstall|upgrade|update)\b.+\b{_goose}\b"
+        rf"|\b{_goose}\b.+\b(?:reinstall|upgrade|update)\b"
+        rf"|\b(?:install|get|add)\b.+\b(?:latest\s+)?{_goose}\b"
+        rf"|\b{_goose}\b.+\b(?:install|get|add)\b",
+        lower,
+    ) and not re.search(r"\b(uninstall|remove|purge)\b", lower):
+        force = bool(
+            re.search(r"\b(reinstall|upgrade|update|latest)\b", lower)
+        )
+        return IntentMatch(
+            "linux.packages.install",
+            {"packages": "goose", "max_tries": 10, "force": force},
+            "reinstall Goose CLI" if force else "install Goose CLI",
+        )
+    if re.search(
+        rf"\b(?:uninstall|remove|purge)\b.+\b{_goose}\b"
+        rf"|\b{_goose}\b.+\b(?:uninstall|remove|purge)\b",
+        lower,
+    ):
+        purge = bool(re.search(r"\bpurge\b", lower))
+        return IntentMatch(
+            "linux.packages.remove",
+            {"packages": "goose", "purge": purge},
+            f"{'purge' if purge else 'uninstall'} Goose CLI",
+        )
+
     # apt uninstall / remove
     m = re.search(
         r"\b(?:apt(?:-get)?\s+)?(?:uninstall|remove|purge)\s+(?:the\s+)?(?:package\s+)?"
