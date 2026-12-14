@@ -15,6 +15,7 @@ from osagent.settings.core import (
     SETTINGS_PORT,
     apply_default_apps,
     get_snapshot,
+    set_deep_agent,
     set_default_app,
     set_llm,
     set_telegram,
@@ -74,6 +75,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(200, set_llm(body))
         if path == "/api/telegram":
             return self._json(200, set_telegram(body))
+        if path == "/api/deep_agent":
+            return self._json(200, set_deep_agent(body))
         if path == "/api/defaults":
             return self._json(
                 200,
