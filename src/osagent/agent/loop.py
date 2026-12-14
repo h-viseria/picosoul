@@ -78,6 +78,7 @@ _ROUTING_WINDOWS = """Routing hints (Windows):
 - open site in browser → web.open; browser search UI → web.search
 - desktop app → app.launch; recent docs → files.open_recent
 - printers / display / bluetooth / volume / battery → windows.* tools
+- deep agent (opt-in Goose): enable/disable deep agent; use deep agent <task>
 - If no catalog tool fits → windows.powershell.run
 """
 
@@ -105,6 +106,7 @@ _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never wind
 - users / who / last logins → linux.users.* / linux.users.last_logins
 - inventory → system.inventory.status|capabilities|refresh
 - which llm / what model / are you using gemini → system.llm.status (never inventory)
+- deep agent (opt-in Goose): enable/disable deep agent; use deep agent <task> — only when enabled
 - If no catalog tool fits → linux.shell.run {{"command":"...","rationale":"..."}}
 - Destructive apt remove / kill / reboot / shutdown require confirmation.
 - Bare-metal PicoSoul has real audio/backlight; only WSL lacks host hardware passthrough.
@@ -290,6 +292,23 @@ class Agent:
 
     def handle_user(self, text: str) -> str:
         self._sync_llm_from_disk()
+
+        # Deep Agent (Goose) — opt-in only; never alters the normal path when unused
+        try:
+            from osagent.deep_agent import handle_deep_agent_control
+
+            # Always re-read LLM from disk inside Deep Agent (cfg=None)
+            deep_reply = handle_deep_agent_control(text, cfg=None)
+        except Exception as exc:  # noqa: BLE001
+            deep_reply = None
+            if re.search(r"\bdeep\s*agent\b", text or "", re.I):
+                deep_reply = f"[Deep Agent] Unavailable: {exc}"
+        if deep_reply is not None:
+            self.messages.append(ChatMessage(role="user", content=text))
+            self.messages.append(ChatMessage(role="assistant", content=deep_reply))
+            self._learn_utterance = None
+            return deep_reply
+
         self.messages.append(ChatMessage(role="user", content=text))
         self._learn_utterance = None
 
