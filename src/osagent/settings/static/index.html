@@ -21,6 +21,7 @@
         <button type="button" class="nav-item" data-section="apps">Default apps</button>
         <button type="button" class="nav-item" data-section="desktop">Desktop</button>
         <button type="button" class="nav-item" data-section="telegram">Telegram</button>
+        <button type="button" class="nav-item" data-section="deep">Deep Agent</button>
         <button type="button" class="nav-item" data-section="system">System</button>
       </nav>
       <p class="nav-foot">Saved under persistence · agent + MCP share this backend</p>
@@ -131,6 +132,20 @@
           <p class="hint" id="tg-hint"></p>
           <p class="hint" id="tg-status"></p>
           <button type="button" class="btn primary" id="tg-save">Save Telegram</button>
+        </div>
+      </section>
+
+      <section id="sec-deep" class="panel">
+        <p class="lead">Optional Goose specialist. Off by default — normal agent is unchanged. Uses your current LLM (local or API).</p>
+        <div class="card">
+          <label class="field row-check">
+            <input id="deep-enabled" type="checkbox" />
+            <span>Enable Deep Agent</span>
+          </label>
+          <p class="hint" id="deep-hint"></p>
+          <p class="hint" id="deep-status"></p>
+          <p class="hint">In chat: <code>enable deep agent</code> · <code>use deep agent &lt;task&gt;</code> · <code>disable deep agent</code></p>
+          <button type="button" class="btn primary" id="deep-save">Save Deep Agent</button>
         </div>
       </section>
 
