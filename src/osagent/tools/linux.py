@@ -152,7 +152,8 @@ def build_tools() -> list[Tool]:
             description=(
                 "Install app/package(s). On failure runs debug_loop "
                 "(space/logs/dpkg/locks) then retries. Aliases: libreoffice/office. "
-                "Special: picosurf → download GitHub .deb + WebKitGTK (OK if Brave exists)."
+                "Special: picosurf → GitHub .deb + WebKitGTK; "
+                "goose / goose-cli → official Goose CLI download_cli.sh."
             ),
             parameters={
                 "type": "object",
@@ -182,7 +183,8 @@ def build_tools() -> list[Tool]:
             id="linux.packages.remove",
             description=(
                 "Uninstall package(s) via apt remove. On failure runs debug_loop "
-                "then retries. Optional purge=true."
+                "then retries. Optional purge=true. "
+                "Special: picosurf, goose/goose-cli (CLI binary; purge drops ~/.config/goose)."
             ),
             parameters={
                 "type": "object",
@@ -600,9 +602,15 @@ def _split_packages(raw: str) -> list[str] | ToolResult:
     parts = [p for p in re.split(r"[\s,]+", (raw or "").strip()) if p]
     if not parts:
         return ToolResult(ok=False, message="No package names given")
-    # Collapse "pico surf" / "pico-surf" → picosurf before validation
+    # Collapse friendly names → special ids before validation
     joined = " ".join(parts)
     joined = re.sub(r"\bpico\s*[-_]?\s*surf\b", "picosurf", joined, flags=re.I)
+    joined = re.sub(
+        r"\b(?:block[-_\s]+)?goose(?:\s+cli|\s*-?\s*cli)?\b",
+        "goose",
+        joined,
+        flags=re.I,
+    )
     parts = [p for p in re.split(r"[\s,]+", joined.strip()) if p]
     for p in parts:
         if not _SAFE_PKG.match(p) or p.startswith("-"):
@@ -616,7 +624,7 @@ def _partition_special_apps(
     """
     Split user package tokens into special removers vs plain apt.
 
-    Special ids: picosurf, brave, firefox (friendly names / non-apt indexes).
+    Special ids: picosurf, goose/goose-cli, brave, firefox (friendly / non-apt).
     """
     special: set[str] = set()
     rest: list[str] = []
@@ -625,6 +633,12 @@ def _partition_special_apps(
         flat = key.replace("-", "")
         if flat == "picosurf" or key == "pico-surf":
             special.add("picosurf")
+        elif flat in {"goose", "goosecli", "blockgoose", "blockgoosecli"} or key in {
+            "goose-cli",
+            "block-goose",
+            "block-goose-cli",
+        }:
+            special.add("goose")
         elif key in {"brave", "brave-browser"}:
             special.add("brave")
         elif key in {"firefox", "firefox-esr"}:
@@ -1041,12 +1055,16 @@ def _pkg_install(args: dict) -> ToolResult:
 
     special, rest = _partition_special_apps(pkgs)
     parts: list[ToolResult] = []
+    force = bool(args.get("force") or args.get("reinstall"))
     if "picosurf" in special:
         # GitHub .deb path — not in Debian apt indexes; OK with Brave already installed
         from osagent.first_run import install_picosurf_app
 
-        force = bool(args.get("force") or args.get("reinstall"))
         parts.append(install_picosurf_app(interactive=False, force=force))
+    if "goose" in special:
+        from osagent.deep_agent import install_goose_cli
+
+        parts.append(install_goose_cli(force=force))
     if "brave" in special:
         from osagent.first_run import install_brave_app
 
@@ -1092,6 +1110,10 @@ def _pkg_remove(args: dict) -> ToolResult:
     parts: list[ToolResult] = []
     if "picosurf" in special:
         parts.append(uninstall_picosurf_app(purge=purge))
+    if "goose" in special:
+        from osagent.deep_agent import uninstall_goose_cli
+
+        parts.append(uninstall_goose_cli(purge=purge))
     if "brave" in special:
         parts.append(uninstall_brave_app(purge=purge))
     if "firefox" in special:
