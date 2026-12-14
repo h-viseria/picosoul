@@ -153,7 +153,7 @@ def build_tools() -> list[Tool]:
                 "Install app/package(s). On failure runs debug_loop "
                 "(space/logs/dpkg/locks) then retries. Aliases: libreoffice/office. "
                 "Special: picosurf → GitHub .deb + WebKitGTK; "
-                "goose / goose-cli → official Goose CLI download_cli.sh."
+                "goose / goose-cli → GitHub release tarball → ~/.local/bin/goose."
             ),
             parameters={
                 "type": "object",
