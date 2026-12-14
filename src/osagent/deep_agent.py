@@ -144,6 +144,11 @@ def set_deep_agent(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+GOOSE_CLI_SCRIPT_URL = (
+    "https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh"
+)
+
+
 def find_goose() -> str | None:
     for name in ("goose", "goose.exe"):
         hit = shutil.which(name)
@@ -160,6 +165,219 @@ def find_goose() -> str | None:
         if cand.is_file() and os.access(cand, os.X_OK):
             return str(cand)
     return None
+
+
+def _goose_binary_candidates() -> list[Path]:
+    home = Path.home()
+    cands: list[Path] = [
+        home / ".local" / "bin" / "goose",
+        home / "bin" / "goose",
+        Path("/usr/local/bin/goose"),
+        Path("/usr/bin/goose"),
+    ]
+    which_hit = shutil.which("goose")
+    if which_hit:
+        cands.insert(0, Path(which_hit))
+    # de-dupe preserving order
+    seen: set[str] = set()
+    out: list[Path] = []
+    for p in cands:
+        key = str(p.resolve()) if p.exists() else str(p)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(p)
+    return out
+
+
+def install_goose_cli(*, force: bool = False) -> Any:
+    """
+    Install Goose CLI via the official download_cli.sh (CONFIGURE=false).
+    Same special-package pattern as PicoSurf — not an apt package name.
+    """
+    from osagent.tools.base import ToolResult
+
+    existing = find_goose()
+    if existing and not force:
+        return ToolResult(
+            ok=True,
+            message=f"Goose CLI already installed → {existing}",
+            data={"path": existing, "via": "goose_cli", "skipped": True},
+        )
+
+    curl = shutil.which("curl")
+    if not curl:
+        return ToolResult(
+            ok=False,
+            message="Goose CLI install needs curl on PATH.",
+            data={"via": "goose_cli"},
+        )
+
+    env = os.environ.copy()
+    env["CONFIGURE"] = "false"
+    # Ensure user-local bin is preferred by the installer
+    local_bin = str(Path.home() / ".local" / "bin")
+    env["PATH"] = local_bin + os.pathsep + env.get("PATH", "")
+
+    print("  Installing Goose CLI (official download_cli.sh)…", flush=True)
+    try:
+        proc = subprocess.run(
+            [curl, "-fsSL", GOOSE_CLI_SCRIPT_URL],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return ToolResult(
+            ok=False,
+            message="Goose CLI download timed out (curl).",
+            data={"via": "goose_cli"},
+        )
+    except OSError as exc:
+        return ToolResult(
+            ok=False,
+            message=f"Goose CLI download failed: {exc}",
+            data={"via": "goose_cli"},
+        )
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        err = (proc.stderr or proc.stdout or "").strip()[:400]
+        return ToolResult(
+            ok=False,
+            message=f"Goose CLI script download failed: {err or 'empty response'}",
+            data={"via": "goose_cli", "curl_code": proc.returncode},
+        )
+
+    try:
+        run = subprocess.run(
+            ["bash", "-s"],
+            input=proc.stdout,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            env=env,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return ToolResult(
+            ok=False,
+            message="Goose CLI install script timed out.",
+            data={"via": "goose_cli"},
+        )
+    except OSError as exc:
+        return ToolResult(
+            ok=False,
+            message=f"Goose CLI install failed: {exc}",
+            data={"via": "goose_cli"},
+        )
+
+    hit = find_goose()
+    if hit:
+        tip = ""
+        if local_bin not in (os.environ.get("PATH") or ""):
+            tip = f" Add {local_bin} to PATH if `goose` is not found in new shells."
+        return ToolResult(
+            ok=True,
+            message=f"Goose CLI installed → {hit}.{tip}",
+            data={"path": hit, "via": "goose_cli", "force": force},
+        )
+
+    blob = ((run.stderr or "") + "\n" + (run.stdout or "")).strip()[:600]
+    return ToolResult(
+        ok=False,
+        message=(
+            "Goose CLI install finished but binary not found on PATH. "
+            f"Detail: {blob or f'exit {run.returncode}'}"
+        ),
+        data={"via": "goose_cli", "exit_code": run.returncode},
+    )
+
+
+def uninstall_goose_cli(*, purge: bool = False) -> Any:
+    """Remove Goose CLI binary; with purge also drop ~/.config/goose."""
+    from osagent.tools.base import ToolResult
+
+    removed: list[str] = []
+    errors: list[str] = []
+    for cand in _goose_binary_candidates():
+        if not cand.is_file():
+            continue
+        try:
+            cand.unlink()
+            removed.append(str(cand))
+        except OSError as exc:
+            # system paths may need sudo
+            if not os.access(cand.parent, os.W_OK):
+                try:
+                    r = subprocess.run(
+                        ["sudo", "-n", "rm", "-f", str(cand)],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        check=False,
+                    )
+                    if r.returncode == 0 and not cand.exists():
+                        removed.append(str(cand))
+                        continue
+                    errors.append(
+                        f"{cand}: sudo rm failed ({(r.stderr or r.stdout or '').strip()[:120]})"
+                    )
+                    continue
+                except (OSError, subprocess.TimeoutExpired) as sexc:
+                    errors.append(f"{cand}: {sexc}")
+                    continue
+            errors.append(f"{cand}: {exc}")
+
+    purged_cfg = False
+    if purge:
+        cfg = Path.home() / ".config" / "goose"
+        if cfg.exists():
+            try:
+                shutil.rmtree(cfg)
+                purged_cfg = True
+            except OSError as exc:
+                errors.append(f"config: {exc}")
+
+    still = find_goose()
+    if removed and not still:
+        msg = f"Goose CLI removed ({', '.join(removed)})."
+        if purged_cfg:
+            msg += " Purged ~/.config/goose."
+        return ToolResult(
+            ok=True,
+            message=msg,
+            data={"removed": removed, "purged_config": purged_cfg, "via": "goose_cli"},
+        )
+    if not removed and not still:
+        return ToolResult(
+            ok=True,
+            message="Goose CLI was not installed.",
+            data={"via": "goose_cli", "skipped": True},
+        )
+    if still and not removed:
+        return ToolResult(
+            ok=False,
+            message=(
+                f"Could not remove Goose CLI at {still}. "
+                + ("; ".join(errors) if errors else "Permission denied?")
+            ),
+            data={"path": still, "via": "goose_cli", "errors": errors},
+        )
+    return ToolResult(
+        ok=not still,
+        message=(
+            f"Partial Goose CLI uninstall. Removed: {removed or 'none'}. "
+            f"Still present: {still or 'none'}. "
+            + ("; ".join(errors) if errors else "")
+        ).strip(),
+        data={
+            "removed": removed,
+            "still": still,
+            "purged_config": purged_cfg,
+            "errors": errors,
+            "via": "goose_cli",
+        },
+    )
 
 
 def parse_deep_agent_utterance(text: str) -> dict[str, Any] | None:
