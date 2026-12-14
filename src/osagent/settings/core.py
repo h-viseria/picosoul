@@ -216,6 +216,7 @@ def get_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
             "persistence_hint": "Settings live under /var/lib/picosoul (needs persistence).",
         },
         "telegram": _telegram_snapshot(reveal_secrets=reveal_secrets),
+        "deep_agent": _deep_agent_snapshot(),
     }
 
 
@@ -369,6 +370,26 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
 
 def set_telegram(payload: dict[str, Any]) -> dict[str, Any]:
     from osagent.telegram_channel import set_telegram as _set
+
+    return _set(payload)
+
+
+def _deep_agent_snapshot() -> dict[str, Any]:
+    try:
+        from osagent.deep_agent import snapshot
+
+        return snapshot()
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "enabled": False,
+            "goose_installed": False,
+            "error": str(exc),
+            "hint": "Deep Agent unavailable.",
+        }
+
+
+def set_deep_agent(payload: dict[str, Any]) -> dict[str, Any]:
+    from osagent.deep_agent import set_deep_agent as _set
 
     return _set(payload)
 
