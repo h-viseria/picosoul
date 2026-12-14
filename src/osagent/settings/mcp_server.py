@@ -14,6 +14,7 @@ from osagent.settings.core import (
     apply_default_apps,
     get_snapshot,
     open_settings_ui,
+    set_deep_agent,
     set_default_app,
     set_llm,
     set_telegram,
@@ -104,6 +105,21 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "settings_set_deep_agent",
+        "description": (
+            "Enable/disable optional Deep Agent (Goose). "
+            "When enabled, chat: use deep agent <task>. Uses current LLM settings."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "max_turns": {"type": "integer"},
+                "timeout_sec": {"type": "integer"},
+            },
+        },
+    },
 ]
 
 
@@ -129,6 +145,8 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return open_settings_ui(open_browser=True)
     if name == "settings_set_telegram":
         return set_telegram(arguments)
+    if name == "settings_set_deep_agent":
+        return set_deep_agent(arguments)
     return {"ok": False, "message": f"Unknown tool: {name}"}
 
 
