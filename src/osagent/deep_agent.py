@@ -144,8 +144,16 @@ def set_deep_agent(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+GOOSE_CLI_REPO = "aaif-goose/goose"
 GOOSE_CLI_SCRIPT_URL = (
-    "https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh"
+    f"https://github.com/{GOOSE_CLI_REPO}/releases/download/stable/download_cli.sh"
+)
+# Prefer .tar.gz (no bzip2 dep) then .tar.bz2; musl is more portable on thin live images.
+_GOOSE_ARCHIVES: tuple[str, ...] = (
+    "goose-{arch}-unknown-linux-gnu.tar.gz",
+    "goose-{arch}-unknown-linux-gnu.tar.bz2",
+    "goose-{arch}-unknown-linux-musl.tar.gz",
+    "goose-{arch}-unknown-linux-musl.tar.bz2",
 )
 
 
@@ -190,10 +198,180 @@ def _goose_binary_candidates() -> list[Path]:
     return out
 
 
+def _goose_cache_dir() -> Path:
+    for cand in (
+        Path("/var/lib/picosoul/cache"),
+        Path("/tmp/picosoul-cache"),
+        Path.home() / ".cache" / "picosoul",
+        Path("/tmp"),
+    ):
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            probe = cand / ".write_probe"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+            return cand
+        except OSError:
+            continue
+    return Path("/tmp")
+
+
+def _goose_bin_dir() -> Path:
+    dest = Path.home() / ".local" / "bin"
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        return dest
+    except OSError:
+        alt = Path("/usr/local/bin")
+        if alt.is_dir() and os.access(alt, os.W_OK):
+            return alt
+        return dest
+
+
+def _goose_arch() -> str:
+    import platform
+
+    m = (platform.machine() or "").lower()
+    if m in {"aarch64", "arm64"}:
+        return "aarch64"
+    return "x86_64"
+
+
+def _goose_resolve_tag() -> str:
+    """Return a release tag like v1.63.0 (prefer API; fall back to stable)."""
+    curl = shutil.which("curl")
+    if curl:
+        try:
+            proc = subprocess.run(
+                [
+                    curl,
+                    "-fsSL",
+                    "--retry",
+                    "2",
+                    "--max-time",
+                    "30",
+                    f"https://api.github.com/repos/{GOOSE_CLI_REPO}/releases/latest",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=45,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                data = json.loads(proc.stdout)
+                tag = str(data.get("tag_name") or "").strip()
+                if tag:
+                    return tag
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, TypeError):
+            pass
+    return "stable"
+
+
+def _goose_download(url: str, dest: Path) -> tuple[bool, str]:
+    """Download url → dest with curl (retry) then wget. Returns (ok, detail)."""
+    if dest.is_file():
+        try:
+            dest.unlink()
+        except OSError:
+            pass
+    curl = shutil.which("curl")
+    if curl:
+        try:
+            proc = subprocess.run(
+                [
+                    curl,
+                    "-fL",
+                    "--retry",
+                    "3",
+                    "--retry-delay",
+                    "2",
+                    "--connect-timeout",
+                    "20",
+                    "--max-time",
+                    "600",
+                    "-o",
+                    str(dest),
+                    url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=620,
+                check=False,
+            )
+            if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 1_000_000:
+                return True, f"curl ok ({dest.stat().st_size} bytes)"
+            detail = (proc.stderr or proc.stdout or "").strip()[:300]
+            return False, f"curl exit {proc.returncode}: {detail}"
+        except subprocess.TimeoutExpired:
+            return False, "curl timed out"
+        except OSError as exc:
+            return False, f"curl: {exc}"
+    wget = shutil.which("wget")
+    if wget:
+        try:
+            proc = subprocess.run(
+                ["wget", "-O", str(dest), url],
+                capture_output=True,
+                text=True,
+                timeout=620,
+                check=False,
+            )
+            if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 1_000_000:
+                return True, f"wget ok ({dest.stat().st_size} bytes)"
+            return False, f"wget exit {proc.returncode}"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"wget: {exc}"
+    return False, "neither curl nor wget available"
+
+
+def _goose_extract_binary(archive: Path, work: Path) -> Path | None:
+    """Extract goose binary from tar.gz / tar.bz2 into work; return path or None."""
+    work.mkdir(parents=True, exist_ok=True)
+    for child in work.iterdir():
+        try:
+            if child.is_file():
+                child.unlink()
+            elif child.is_dir():
+                shutil.rmtree(child)
+        except OSError:
+            pass
+    name = archive.name.lower()
+    if name.endswith(".tar.gz") or name.endswith(".tgz"):
+        flags = "-xzf"
+    elif name.endswith(".tar.bz2") or name.endswith(".tbz2"):
+        flags = "-xjf"
+    else:
+        return None
+    try:
+        proc = subprocess.run(
+            ["tar", flags, str(archive), "-C", str(work)],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        # bzip2 missing → try again only matters for bz2; caller may try gz next
+        return None
+    # Binary may be top-level or nested
+    direct = work / "goose"
+    if direct.is_file():
+        return direct
+    for found in work.rglob("goose"):
+        if found.is_file() and os.access(found, os.X_OK):
+            return found
+        if found.is_file():
+            return found
+    return None
+
+
 def install_goose_cli(*, force: bool = False) -> Any:
     """
-    Install Goose CLI via the official download_cli.sh (CONFIGURE=false).
-    Same special-package pattern as PicoSurf — not an apt package name.
+    Install Goose CLI by downloading the GitHub release tarball into a writable
+    cache (not CWD — live payload dirs often fail) and placing the binary in
+    ~/.local/bin. Same special-package pattern as PicoSurf.
     """
     from osagent.tools.base import ToolResult
 
@@ -205,91 +383,161 @@ def install_goose_cli(*, force: bool = False) -> Any:
             data={"path": existing, "via": "goose_cli", "skipped": True},
         )
 
-    curl = shutil.which("curl")
-    if not curl:
+    if not shutil.which("tar"):
         return ToolResult(
             ok=False,
-            message="Goose CLI install needs curl on PATH.",
+            message="Goose CLI install needs tar on PATH.",
+            data={"via": "goose_cli"},
+        )
+    if not (shutil.which("curl") or shutil.which("wget")):
+        return ToolResult(
+            ok=False,
+            message="Goose CLI install needs curl or wget on PATH.",
             data={"via": "goose_cli"},
         )
 
-    env = os.environ.copy()
-    env["CONFIGURE"] = "false"
-    # Ensure user-local bin is preferred by the installer
-    local_bin = str(Path.home() / ".local" / "bin")
-    env["PATH"] = local_bin + os.pathsep + env.get("PATH", "")
+    arch = _goose_arch()
+    tag = _goose_resolve_tag()
+    cache = _goose_cache_dir()
+    bin_dir = _goose_bin_dir()
+    dest_bin = bin_dir / "goose"
+    errors: list[str] = []
 
-    print("  Installing Goose CLI (official download_cli.sh)…", flush=True)
-    try:
-        proc = subprocess.run(
-            [curl, "-fsSL", GOOSE_CLI_SCRIPT_URL],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return ToolResult(
-            ok=False,
-            message="Goose CLI download timed out (curl).",
-            data={"via": "goose_cli"},
-        )
-    except OSError as exc:
-        return ToolResult(
-            ok=False,
-            message=f"Goose CLI download failed: {exc}",
-            data={"via": "goose_cli"},
-        )
-    if proc.returncode != 0 or not (proc.stdout or "").strip():
-        err = (proc.stderr or proc.stdout or "").strip()[:400]
-        return ToolResult(
-            ok=False,
-            message=f"Goose CLI script download failed: {err or 'empty response'}",
-            data={"via": "goose_cli", "curl_code": proc.returncode},
-        )
+    print(
+        f"  Installing Goose CLI ({tag}, {arch}) → cache {cache} …",
+        flush=True,
+    )
 
-    try:
-        run = subprocess.run(
-            ["bash", "-s"],
-            input=proc.stdout,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            env=env,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return ToolResult(
-            ok=False,
-            message="Goose CLI install script timed out.",
-            data={"via": "goose_cli"},
-        )
-    except OSError as exc:
-        return ToolResult(
-            ok=False,
-            message=f"Goose CLI install failed: {exc}",
-            data={"via": "goose_cli"},
-        )
+    tags_to_try = [tag]
+    if tag != "stable":
+        tags_to_try.append("stable")
+    if "v1.63.0" not in tags_to_try:
+        tags_to_try.append("v1.63.0")
 
-    hit = find_goose()
-    if hit:
-        tip = ""
-        if local_bin not in (os.environ.get("PATH") or ""):
-            tip = f" Add {local_bin} to PATH if `goose` is not found in new shells."
-        return ToolResult(
-            ok=True,
-            message=f"Goose CLI installed → {hit}.{tip}",
-            data={"path": hit, "via": "goose_cli", "force": force},
-        )
+    for try_tag in tags_to_try:
+        for pattern in _GOOSE_ARCHIVES:
+            fname = pattern.format(arch=arch)
+            url = (
+                f"https://github.com/{GOOSE_CLI_REPO}/releases/download/"
+                f"{try_tag}/{fname}"
+            )
+            archive = cache / fname
+            print(f"  Trying {try_tag}/{fname} …", flush=True)
+            ok, detail = _goose_download(url, archive)
+            if not ok:
+                errors.append(f"{try_tag}/{fname}: {detail}")
+                try:
+                    archive.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                continue
 
-    blob = ((run.stderr or "") + "\n" + (run.stdout or "")).strip()[:600]
+            extract_dir = cache / f"goose_extract_{os.getpid()}"
+            binary = _goose_extract_binary(archive, extract_dir)
+            if binary is None:
+                err = f"{try_tag}/{fname}: extract failed (need bzip2 for .bz2?)"
+                errors.append(err)
+                print(f"  {err}", flush=True)
+                try:
+                    shutil.rmtree(extract_dir, ignore_errors=True)
+                except OSError:
+                    pass
+                continue
+
+            try:
+                # Avoid ETXTBSY if goose is running
+                if dest_bin.is_file():
+                    old = dest_bin.with_suffix(".old")
+                    try:
+                        dest_bin.replace(old)
+                    except OSError:
+                        pass
+                shutil.copy2(binary, dest_bin)
+                dest_bin.chmod(0o755)
+                try:
+                    dest_bin.with_suffix(".old").unlink(missing_ok=True)
+                except OSError:
+                    pass
+            except OSError as exc:
+                errors.append(f"install to {dest_bin}: {exc}")
+                try:
+                    shutil.rmtree(extract_dir, ignore_errors=True)
+                except OSError:
+                    pass
+                continue
+            finally:
+                try:
+                    shutil.rmtree(extract_dir, ignore_errors=True)
+                    archive.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+            tip = ""
+            path_env = os.environ.get("PATH") or ""
+            if str(bin_dir) not in path_env.split(os.pathsep):
+                tip = (
+                    f" Add {bin_dir} to PATH "
+                    f'(e.g. export PATH="{bin_dir}:$PATH").'
+                )
+            # Make find_goose see it in this process even if PATH lacks it
+            os.environ["PATH"] = str(bin_dir) + os.pathsep + path_env
+            hit = find_goose() or str(dest_bin)
+            return ToolResult(
+                ok=True,
+                message=f"Goose CLI installed → {hit}.{tip}",
+                data={
+                    "path": hit,
+                    "via": "goose_cli",
+                    "tag": try_tag,
+                    "archive": fname,
+                    "force": force,
+                },
+            )
+
+    # Last resort: official script, but force CWD to writable cache
+    print("  Falling back to official download_cli.sh in cache dir…", flush=True)
+    script_ok, script_detail = _goose_download(
+        GOOSE_CLI_SCRIPT_URL, cache / "download_cli.sh"
+    )
+    if script_ok:
+        env = os.environ.copy()
+        env["CONFIGURE"] = "false"
+        env["GOOSE_BIN_DIR"] = str(bin_dir)
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        try:
+            run = subprocess.run(
+                ["bash", str(cache / "download_cli.sh")],
+                capture_output=True,
+                text=True,
+                timeout=600,
+                env=env,
+                cwd=str(cache),
+                check=False,
+            )
+            hit = find_goose()
+            if hit:
+                return ToolResult(
+                    ok=True,
+                    message=f"Goose CLI installed → {hit} (via download_cli.sh).",
+                    data={"path": hit, "via": "goose_cli_script"},
+                )
+            errors.append(
+                ((run.stderr or "") + "\n" + (run.stdout or "")).strip()[:500]
+                or f"script exit {run.returncode}"
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            errors.append(f"script: {exc}")
+    else:
+        errors.append(f"script download: {script_detail}")
+
     return ToolResult(
         ok=False,
         message=(
-            "Goose CLI install finished but binary not found on PATH. "
-            f"Detail: {blob or f'exit {run.returncode}'}"
+            "Goose CLI install failed (GitHub download). "
+            "Check network / disk space under /var/lib/picosoul/cache or /tmp. "
+            f"Tried: {'; '.join(errors[:4])}"
         ),
-        data={"via": "goose_cli", "exit_code": run.returncode},
+        data={"via": "goose_cli", "errors": errors[:8]},
     )
 
 
@@ -507,10 +755,8 @@ def run_deep_agent(task: str, *, cfg: Any | None = None) -> dict[str, Any]:
         return {
             "ok": False,
             "message": (
-                "[Deep Agent] Goose CLI not found. Install with:\n"
-                "  curl -fsSL https://github.com/block/goose/releases/download/"
-                "stable/download_cli.sh | CONFIGURE=false bash\n"
-                "Then ensure `goose` is on PATH and try again."
+                "[Deep Agent] Goose CLI not found. Say “install goose” "
+                "(or “install goose cli”) then try again."
             ),
         }
 
