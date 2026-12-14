@@ -27,6 +27,7 @@ function showSection(id) {
     apps: "Default apps",
     desktop: "Desktop",
     telegram: "Telegram",
+    deep: "Deep Agent",
     system: "System",
   };
   $("#section-title").textContent = titles[id] || id;
@@ -149,6 +150,7 @@ function fillSystem(s) {
     "Config local:  " + s.system.config_local,
     "Defaults JSON: " + s.defaults.path,
     "Telegram JSON: " + ((s.telegram && s.telegram.path) || ""),
+    "Deep Agent:    " + ((s.deep_agent && s.deep_agent.path) || ""),
     "",
     s.system.persistence_hint,
     "",
@@ -174,12 +176,24 @@ function fillTelegram(s) {
       : "Status: disabled.";
 }
 
+function fillDeepAgent(s) {
+  const d = s.deep_agent || {};
+  $("#deep-enabled").checked = !!d.enabled;
+  $("#deep-hint").textContent = d.hint || "";
+  let st = d.enabled ? "Status: enabled." : "Status: disabled (default).";
+  if (d.goose_installed) st += " Goose found: " + (d.goose_path || "yes") + ".";
+  else st += " Goose CLI not on PATH yet.";
+  if (d.error) st += " (" + d.error + ")";
+  $("#deep-status").textContent = st;
+}
+
 async function reload() {
   snapshot = await api("/api/snapshot");
   fillLlm(snapshot);
   fillApps(snapshot);
   fillDesktop(snapshot);
   fillTelegram(snapshot);
+  fillDeepAgent(snapshot);
   fillSystem(snapshot);
 }
 
@@ -274,6 +288,21 @@ $("#tg-save").addEventListener("click", async () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+    });
+    setStatus(r.message || "Saved", r.ok ? "ok" : "err");
+    await reload();
+  } catch (e) {
+    setStatus(String(e.message || e), "err");
+  }
+});
+
+$("#deep-save").addEventListener("click", async () => {
+  setStatus("Saving Deep Agent…");
+  try {
+    const r = await api("/api/deep_agent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: $("#deep-enabled").checked }),
     });
     setStatus(r.message || "Saved", r.ok ? "ok" : "err");
     await reload();
