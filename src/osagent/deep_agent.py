@@ -692,6 +692,14 @@ def build_goose_env(cfg: Any | None = None) -> tuple[dict[str, str], str | None]
         "GOOSE_DISABLE_SESSION_NAMING": "true",
         "GOOSE_CLI_MIN_PRIORITY": "0.2",
     }
+    # Same Settings context_size as local llama / API — stop Goose assuming 128k
+    try:
+        ctx = int(cfg.llm.resolved_context_size())
+    except Exception:
+        ctx = 4096
+    env["GOOSE_CONTEXT_LIMIT"] = str(ctx)
+    env["GOOSE_INPUT_LIMIT"] = str(ctx)
+
     prov = (cfg.llm.provider or "local").strip().lower()
 
     if prov in {"anthropic", "claude"}:
