@@ -85,6 +85,16 @@ function fillLlm(s) {
   $("#llm-anthropic-key").placeholder = ant.api_key_set
     ? "Key set (" + (ant.api_key || "••••") + ") — leave blank to keep"
     : "Paste Anthropic API key";
+
+  const ctxInput = $("#llm-context-size");
+  if (ctxInput) {
+    const min = Number(llm.context_size_min || 4096);
+    const max = Number(llm.context_size_max || 131072);
+    ctxInput.min = String(min);
+    ctxInput.max = String(max);
+    const ctx = Number(llm.context_size || 4096);
+    ctxInput.value = String(Number.isFinite(ctx) ? ctx : 4096);
+  }
   toggleLlmFields();
 }
 
@@ -218,7 +228,10 @@ $("#llm-anthropic-preset").addEventListener("change", () => {
 
 $("#llm-save").addEventListener("click", async () => {
   const provider = $("#llm-provider").value;
-  const body = { provider };
+  const body = {
+    provider,
+    context_size: Number($("#llm-context-size").value || 4096),
+  };
   if (provider === "api") {
     body.preset = $("#llm-cloud-preset").value;
     body.api_key = $("#llm-api-key").value;
