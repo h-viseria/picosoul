@@ -9,6 +9,9 @@ provider = "local"
 # Max tokens for a single completion (local provider caps at 1024)
 max_tokens = 1024
 temperature = 0.2
+# Shared context window (tokens) for local llama-server (-c), Goose Deep Agent,
+# and API/Anthropic sessions. Minimum 4096 (agent tool catalog needs it).
+context_size = 4096
 
 [llm.local]
 # Default: Qwen2.5-1.5B — usable on weak CPUs (AMD E1 / 4GB). See docs/MODELS.md.
