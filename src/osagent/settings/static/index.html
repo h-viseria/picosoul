@@ -44,6 +44,11 @@
               <option value="anthropic">Anthropic Claude</option>
             </select>
           </label>
+          <label class="field">
+            <span>Context size (tokens)</span>
+            <input id="llm-context-size" type="number" min="4096" max="131072" step="1024" value="4096" />
+          </label>
+          <p class="hint">Shared by local llama-server (<code>-c</code>), cloud/API sessions, and Deep Agent / Goose (<code>GOOSE_CONTEXT_LIMIT</code>). Min 4096. Match your model’s real window (e.g. 8192 / 16384) to avoid Goose overflow.</p>
           <div id="llm-local-fields">
             <label class="field">
               <span>Model preset</span>
@@ -136,7 +141,7 @@
       </section>
 
       <section id="sec-deep" class="panel">
-        <p class="lead">Optional Goose specialist. Off by default — normal agent is unchanged. Uses your current LLM (local or API).</p>
+        <p class="lead">Optional Goose specialist. Off by default — normal agent is unchanged. Uses your current LLM and the Context size from the LLM tab.</p>
         <div class="card">
           <label class="field row-check">
             <input id="deep-enabled" type="checkbox" />
