@@ -33,6 +33,7 @@ TOOLS: list[dict[str, Any]] = [
         "name": "settings_set_llm",
         "description": (
             "Configure LLM. provider=local|api|anthropic. "
+            "Optional context_size (tokens, min 4096) shared by local llama, API, and Goose. "
             "Local presets: qwen25-1.5b|qwen25-0.5b|llama32-1b|qwen35-4b. "
             "API presets: gemini|groq|openrouter|openai + api_key. "
             "Anthropic: preset=claude-sonnet-4-5|… + api_key (Messages API)."
@@ -45,6 +46,10 @@ TOOLS: list[dict[str, Any]] = [
                 "api_key": {"type": "string"},
                 "base_url": {"type": "string"},
                 "model": {"type": "string"},
+                "context_size": {
+                    "type": "integer",
+                    "description": "Shared context window in tokens (4096–131072)",
+                },
             },
             "required": ["provider"],
         },
