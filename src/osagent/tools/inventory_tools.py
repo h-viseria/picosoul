@@ -104,7 +104,8 @@ def _llm_status(_args: dict) -> ToolResult:
 
     cfg = load_config()
     prov = (cfg.llm.provider or "local").strip().lower()
-    data: dict = {"provider": prov}
+    ctx = cfg.llm.resolved_context_size()
+    data: dict = {"provider": prov, "context_size": ctx}
 
     if prov in {"api", "cloud"}:
         api = cfg.llm.api
@@ -133,6 +134,7 @@ def _llm_status(_args: dict) -> ToolResult:
             f"  provider = api\n"
             f"  model    = {api.model}\n"
             f"  endpoint = {api.base_url}\n"
+            f"  context  = {ctx}\n"
             f"  api key  = {'set' if key_set else 'MISSING'}"
         )
         if not key_set:
@@ -155,6 +157,7 @@ def _llm_status(_args: dict) -> ToolResult:
             f"  provider = anthropic\n"
             f"  model    = {ant.model}\n"
             f"  endpoint = {ant.base_url}\n"
+            f"  context  = {ctx}\n"
             f"  api key  = {'set' if key_set else 'MISSING'}"
         )
         return ToolResult(ok=True, message=msg, data=data)
@@ -180,6 +183,7 @@ def _llm_status(_args: dict) -> ToolResult:
         f"  model    = {local.model_name or path.name}\n"
         f"  path     = {path}\n"
         f"  file     = {'present' if path.is_file() else 'MISSING'}\n"
+        f"  context  = {ctx}\n"
         f"  server   = {local.host}:{local.port}"
     )
     return ToolResult(ok=True, message=msg, data=data)
