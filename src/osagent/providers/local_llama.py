@@ -117,8 +117,16 @@ def _strip_ctx_args(extra: list[str]) -> list[str]:
     return out
 
 
-def _server_argv(server: Path, model: Path, local) -> list[str]:
+def _server_argv(
+    server: Path,
+    model: Path,
+    local,
+    *,
+    context_size: int | None = None,
+) -> list[str]:
     """Build llama-server argv; keep context ≥4096 (prompt alone exceeds 2048)."""
+    from osagent.config import clamp_context_size, context_size_from_extra_args
+
     cmd = [
         str(server),
         "-m",
@@ -130,23 +138,10 @@ def _server_argv(server: Path, model: Path, local) -> list[str]:
     ]
     extra = (local.extra_args or "").strip().split()
     mem = _mem_available_mb()
-    # Parse requested -c if present
-    want = _MIN_CTX
-    i = 0
-    while i < len(extra):
-        if extra[i] == "-c" and i + 1 < len(extra):
-            try:
-                want = int(extra[i + 1])
-            except ValueError:
-                pass
-            break
-        if extra[i].startswith("-c="):
-            try:
-                want = int(extra[i].split("=", 1)[1])
-            except ValueError:
-                pass
-            break
-        i += 1
+    if context_size is not None:
+        want = clamp_context_size(context_size)
+    else:
+        want = context_size_from_extra_args(local.extra_args or "", default=_MIN_CTX)
 
     # Low RAM: allow 4096 only (not 2048 — tool catalog will not fit)
     if mem is not None and mem < 5500 and want > _MIN_CTX:
@@ -396,7 +391,12 @@ class LocalLlamaProvider(LLMProvider):
 
         server = self._resolve_server()
         local = self.cfg.llm.local
-        cmd = _server_argv(server, model, local)
+        cmd = _server_argv(
+            server,
+            model,
+            local,
+            context_size=self.cfg.llm.resolved_context_size(),
+        )
 
         def _start_once() -> None:
             log_path = self._log_path()
@@ -485,8 +485,10 @@ class LocalLlamaProvider(LLMProvider):
                     or ("token" in text and "exceed" in text)
                     or "while limit is" in text
                 ):
+                    ctx = self.cfg.llm.resolved_context_size()
                     print(
-                        "  Context window too small — restarting llama-server with -c 4096…",
+                        f"  Context window too small — restarting llama-server "
+                        f"with -c {ctx}…",
                         flush=True,
                     )
                     self.shutdown()
