@@ -175,6 +175,9 @@ def get_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
     return {
         "llm": {
             "provider": cfg.llm.provider,
+            "context_size": cfg.llm.resolved_context_size(),
+            "context_size_min": 4096,
+            "context_size_max": 131072,
             "local": {
                 "model_name": cfg.llm.local.model_name,
                 "model_path": cfg.llm.local.model_path,
@@ -234,9 +237,22 @@ def _telegram_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
         }
 
 
+def _parse_context_size(payload: dict[str, Any]) -> int:
+    from osagent.config import CONTEXT_SIZE_DEFAULT, clamp_context_size, load_config
+
+    raw = payload.get("context_size")
+    if raw is None or str(raw).strip() == "":
+        try:
+            return load_config().llm.resolved_context_size()
+        except Exception:
+            return CONTEXT_SIZE_DEFAULT
+    return clamp_context_size(raw)
+
+
 def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
     """Write config.local.toml for local or cloud LLM."""
     provider = str(payload.get("provider") or "local").strip().lower()
+    context_size = _parse_context_size(payload)
     out = _config_local()
     out.parent.mkdir(parents=True, exist_ok=True)
     models = _models_dir()
@@ -268,6 +284,7 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
             "# Written by PicoSoul Settings\n"
             "[llm]\n"
             'provider = "api"\n'
+            f"context_size = {context_size}\n"
             "\n"
             "[llm.api]\n"
             f'base_url = "{base}"\n'
@@ -279,10 +296,11 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
         return {
             "ok": True,
             "message": (
-                f"Cloud LLM saved ({model}). "
+                f"Cloud LLM saved ({model}, context {context_size}). "
                 "Next chat picks it up automatically (or restart the agent)."
             ),
             "path": str(out),
+            "context_size": context_size,
         }
 
     if provider in {"anthropic", "claude"}:
@@ -318,6 +336,7 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
             "# Written by PicoSoul Settings\n"
             "[llm]\n"
             'provider = "anthropic"\n'
+            f"context_size = {context_size}\n"
             "\n"
             "[llm.anthropic]\n"
             f'base_url = "{_tq(base.rstrip("/"))}"\n'
@@ -330,10 +349,11 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
         return {
             "ok": True,
             "message": (
-                f"Anthropic Claude saved ({model}). "
+                f"Anthropic Claude saved ({model}, context {context_size}). "
                 "Next chat picks it up automatically (or restart the agent)."
             ),
             "path": str(out),
+            "context_size": context_size,
         }
 
     # local
@@ -347,13 +367,14 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
         "# Written by PicoSoul Settings\n"
         "[llm]\n"
         'provider = "local"\n'
+        f"context_size = {context_size}\n"
         "\n"
         "[llm.local]\n"
         f'model_name = "{name}"\n'
         f'model_path = "{path.as_posix()}"\n'
         f'download_url = "{url}"\n'
         "download_on_missing = true\n"
-        'extra_args = "-c 4096 -ngl 0 -t 2"\n'
+        f'extra_args = "-c {context_size} -ngl 0 -t 2"\n'
         'host = "127.0.0.1"\n'
         "port = 8080\n"
         "native_tools = false\n"
@@ -361,10 +382,14 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
     out.write_text(text, encoding="utf-8")
     return {
         "ok": True,
-        "message": f"Local LLM saved → {path}. Restart agent; download on next start if missing.",
+        "message": (
+            f"Local LLM saved → {path} (context {context_size}). "
+            "Restart agent; download on next start if missing."
+        ),
         "path": str(out),
         "model_path": str(path),
         "file_present": path.is_file(),
+        "context_size": context_size,
     }
 
 
