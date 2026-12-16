@@ -64,14 +64,48 @@ class AnthropicLLMConfig:
         return os.environ.get(self.api_key_env, "").strip()
 
 
+# Shared context window (tokens). Used by local llama-server (-c), Goose
+# (GOOSE_CONTEXT_LIMIT), and as the advertised limit for API/Anthropic sessions.
+CONTEXT_SIZE_MIN = 4096
+CONTEXT_SIZE_MAX = 131072
+CONTEXT_SIZE_DEFAULT = 4096
+
+
+def clamp_context_size(value: Any, *, default: int = CONTEXT_SIZE_DEFAULT) -> int:
+    """Parse and clamp a context size to a safe token range."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        n = int(default)
+    return max(CONTEXT_SIZE_MIN, min(CONTEXT_SIZE_MAX, n))
+
+
+def context_size_from_extra_args(extra_args: str, *, default: int = CONTEXT_SIZE_DEFAULT) -> int:
+    """Read -c / -c=N from llama extra_args when llm.context_size is unset."""
+    parts = (extra_args or "").strip().split()
+    i = 0
+    while i < len(parts):
+        if parts[i] == "-c" and i + 1 < len(parts):
+            return clamp_context_size(parts[i + 1], default=default)
+        if parts[i].startswith("-c="):
+            return clamp_context_size(parts[i].split("=", 1)[1], default=default)
+        i += 1
+    return clamp_context_size(default)
+
+
 @dataclass
 class LLMConfig:
     provider: str = "local"  # local | api | anthropic
     max_tokens: int = 1024
     temperature: float = 0.2
+    # Token context window shared by local server, cloud APIs (Goose), Anthropic.
+    context_size: int = CONTEXT_SIZE_DEFAULT
     local: LocalLLMConfig = field(default_factory=LocalLLMConfig)
     api: APILLMConfig = field(default_factory=APILLMConfig)
     anthropic: AnthropicLLMConfig = field(default_factory=AnthropicLLMConfig)
+
+    def resolved_context_size(self) -> int:
+        return clamp_context_size(self.context_size)
 
 
 @dataclass
@@ -205,10 +239,17 @@ def load_config(explicit: Path | None = None) -> AppConfig:
         ),
     )
 
+    if "context_size" in llm_raw:
+        context_size = clamp_context_size(llm_raw.get("context_size"))
+    else:
+        # Back-compat: older configs only had -c inside local.extra_args
+        context_size = context_size_from_extra_args(local.extra_args)
+
     llm = LLMConfig(
         provider=str(llm_raw.get("provider", "local")).lower().strip(),
         max_tokens=int(llm_raw.get("max_tokens", 1024)),
         temperature=float(llm_raw.get("temperature", 0.2)),
+        context_size=context_size,
         local=local,
         api=api,
         anthropic=anthropic,
