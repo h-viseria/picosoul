@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Cloud
+Comment=Google Drive for this session only — sign in, browse, edit; cleared on reboot
+Exec=env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 -T Cloud -geometry 100x28+80+80 -e picosoul-cloud
+Icon=folder-remote
+Terminal=false
+Categories=Network;FileManager;FileTransfer;
+StartupNotify=true
