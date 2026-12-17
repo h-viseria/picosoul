@@ -97,6 +97,7 @@ _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never wind
 - install/uninstall PicoSurf → linux.packages.install|remove packages=picosurf (GitHub .deb; dpkg name pico-surf; reinstall/force for latest; OK with Brave)
 - install/uninstall Goose CLI → linux.packages.install|remove packages=goose (GitHub tarball → ~/.local/bin; reinstall/force; purge drops ~/.config/goose)
 - open my files / downloads / documents / photos → files.open_place (user $HOME layout; not /var/lib)
+- open cloud / google drive / sign out of cloud → cloud.open|logout|status (session-only rclone mount; wiped on reboot)
 - fix it / try again / still failing → retry last failed install/uninstall with debug_loop
 - service status/start/stop/restart/list/failed → linux.service.*
 - processes / top / kill → linux.process.* / linux.processes.top
