@@ -89,6 +89,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Run PicoSoul Settings MCP server on stdio",
     )
+    p.add_argument(
+        "--cloud",
+        nargs="?",
+        const="open",
+        default=None,
+        metavar="CMD",
+        help="Cloud (Google Drive session): open|login|logout|status",
+    )
     return p.parse_args(argv)
 
 
@@ -163,6 +171,12 @@ def main(argv: list[str] | None = None) -> int:
         from osagent.settings.__main__ import main as settings_main
 
         return settings_main(["--serve-only"])
+
+    if args.cloud is not None:
+        from osagent.cloud_drive import main as cloud_main
+
+        cmd = str(args.cloud or "open").strip() or "open"
+        return cloud_main([cmd])
 
     # Wi‑Fi (if offline) + optional apps — before any LLM/model work
     if args.once is None:
