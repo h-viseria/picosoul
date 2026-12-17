@@ -1,0 +1,38 @@
+#!/bin/sh
+# Cloud — session-only Google Drive (tokens under /run|/tmp; never persistence).
+export LANG="${LANG:-C.UTF-8}"
+export LC_ALL="${LC_ALL:-C.UTF-8}"
+export PYTHONIOENCODING=utf-8
+export PICOSOUL_STATE_DIR="${PICOSOUL_STATE_DIR:-/var/lib/picosoul}"
+export PICOSOUL_PAYLOAD_MOUNT="${PICOSOUL_PAYLOAD_MOUNT:-/run/picosoul/payload}"
+
+ROOT="${PICOSOUL_PAYLOAD_MOUNT}/opt/picosoul"
+STATE_VENDOR="${PICOSOUL_STATE_DIR}/vendor"
+
+try_run() {
+  if [ -d "$ROOT/src/osagent" ]; then
+    mkdir -p "$STATE_VENDOR" 2>/dev/null || true
+    PYTHONPATH="${STATE_VENDOR}:${ROOT}/vendor:${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}" \
+      exec python3 -m osagent.cloud_drive "$@"
+  fi
+  return 1
+}
+
+# Payload already mounted
+try_run "$@" && exit $?
+
+# Bootstrap payload (needs network first time), then retry
+if command -v picosoul-bootstrap >/dev/null 2>&1; then
+  echo "  Preparing PicoSoul payload for Cloud…"
+  picosoul-bootstrap || true
+fi
+try_run "$@" && exit $?
+
+echo ""
+echo "Cloud needs the PicoSoul agent payload."
+echo "Connect Wi‑Fi, run: picosoul-agent"
+echo "Then open Cloud again."
+echo ""
+echo "Press Enter to close."
+read -r _
+exit 1
