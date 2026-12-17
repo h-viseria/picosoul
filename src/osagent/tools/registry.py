@@ -110,6 +110,9 @@ def build_registry(host: HostOS) -> ToolRegistry:
         registry.register_many(ui_tools.build_tools())
     elif host == HostOS.LINUX:
         registry.register_many(linux_tools.build_tools())
+        from osagent.tools import cloud_tools
+
+        registry.register_many(cloud_tools.build_tools())
     else:
         pass
 
