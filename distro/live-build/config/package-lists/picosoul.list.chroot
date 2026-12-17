@@ -101,3 +101,5 @@ tar
 squashfs-tools
 fuse3
 libfuse2
+# Session Google Drive mount (Cloud desktop icon → rclone)
+rclone
