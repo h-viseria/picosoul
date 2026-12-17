@@ -866,6 +866,27 @@ def _match_linux_sysadmin(lower: str, *, raw: str = "") -> IntentMatch | None:
     ):
         return IntentMatch("linux.memory.status", {}, "memory status")
 
+    # Cloud — session Google Drive
+    if re.search(
+        r"\b(?:sign\s*out|logout|log\s*out|disconnect)\b.+\b(?:cloud|g\s*-?\s*drive|google\s*drive)\b|"
+        r"\b(?:cloud|g\s*-?\s*drive|google\s*drive)\b.+\b(?:sign\s*out|logout|log\s*out|disconnect)\b",
+        lower,
+    ):
+        return IntentMatch("cloud.logout", {}, "sign out of Cloud")
+    if re.search(
+        r"\b(?:cloud|g\s*-?\s*drive|google\s*drive)\b.+\bstatus\b|"
+        r"\b(?:is\s+)?(?:cloud|g\s*-?\s*drive)\b.+\b(?:connected|mounted|signed\s*in)\b",
+        lower,
+    ):
+        return IntentMatch("cloud.status", {}, "Cloud status")
+    if re.search(
+        r"\b(?:open|launch|connect|mount|start)\b.+\b(?:cloud|g\s*-?\s*drive|google\s*drive)\b|"
+        r"\b(?:cloud|g\s*-?\s*drive|google\s*drive)\b.+\b(?:open|login|sign\s*in|connect)\b|"
+        r"^\s*(?:open\s+)?cloud\s*$",
+        lower,
+    ):
+        return IntentMatch("cloud.open", {}, "open Cloud")
+
     # Open My Files / Downloads / … in the file manager (before path queries)
     m = re.search(
         r"\b(?:open|show|launch)\b.+\b(?:file\s*manager|my\s*files|files\s*app)\b|"
