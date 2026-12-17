@@ -184,6 +184,18 @@ CATALOG: tuple[DesktopApp, ...] = (
         always=True,
     ),
     DesktopApp(
+        id="cloud",
+        name="Cloud",
+        bins=("picosoul-cloud", "rclone", "pcmanfm"),
+        system_desktops=(),
+        exec_cmd=_xterm_exec("picosoul-cloud", "Cloud"),
+        icon="folder-remote",
+        categories="Network;FileManager;FileTransfer;",
+        terminal=False,
+        comment="Google Drive for this session only (sign-in → browse/edit; cleared on reboot)",
+        always=True,
+    ),
+    DesktopApp(
         id="settings",
         name="Settings",
         bins=("picosoul-settings", "xterm"),
@@ -303,6 +315,7 @@ def _app_available(app: DesktopApp) -> bool:
             "defaults-setup",
             "remove-apps",
             "my-files",
+            "cloud",
         }
 
     # Prefer component .desktop (Writer vs Calc vs Impress)
