@@ -26,6 +26,7 @@ external/llama.cpp/
 
 # Local secrets / overlays / learned inventory
 config/config.local.toml
+config/cloud_oauth.builtin.json
 config/inventory.json
 config/learned_intents.json
 data/
