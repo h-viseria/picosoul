@@ -15,6 +15,7 @@ from osagent.settings.core import (
     SETTINGS_PORT,
     apply_default_apps,
     get_snapshot,
+    set_cloud_oauth,
     set_deep_agent,
     set_default_app,
     set_llm,
@@ -77,6 +78,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(200, set_telegram(body))
         if path == "/api/deep_agent":
             return self._json(200, set_deep_agent(body))
+        if path == "/api/cloud":
+            return self._json(200, set_cloud_oauth(body))
         if path == "/api/defaults":
             return self._json(
                 200,
