@@ -21,6 +21,7 @@
         <button type="button" class="nav-item" data-section="apps">Default apps</button>
         <button type="button" class="nav-item" data-section="desktop">Desktop</button>
         <button type="button" class="nav-item" data-section="telegram">Telegram</button>
+        <button type="button" class="nav-item" data-section="cloud">Cloud</button>
         <button type="button" class="nav-item" data-section="deep">Deep Agent</button>
         <button type="button" class="nav-item" data-section="system">System</button>
       </nav>
@@ -137,6 +138,15 @@
           <p class="hint" id="tg-hint"></p>
           <p class="hint" id="tg-status"></p>
           <button type="button" class="btn primary" id="tg-save">Save Telegram</button>
+        </div>
+      </section>
+
+      <section id="sec-cloud" class="panel">
+        <p class="lead">Google Drive via the Cloud desktop icon. Plug-and-play: no secrets on the USB. Users only sign in with Google each session.</p>
+        <div class="card">
+          <p class="hint" id="cloud-hint"></p>
+          <p class="hint" id="cloud-status"></p>
+          <p class="hint">Builders bake a Desktop OAuth client into <code>config/cloud_oauth.builtin.json</code> before building the payload. End users never configure this.</p>
         </div>
       </section>
 
