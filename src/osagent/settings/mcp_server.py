@@ -14,6 +14,7 @@ from osagent.settings.core import (
     apply_default_apps,
     get_snapshot,
     open_settings_ui,
+    set_cloud_oauth,
     set_deep_agent,
     set_default_app,
     set_llm,
@@ -125,6 +126,14 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "settings_set_cloud_oauth",
+        "description": (
+            "Cloud OAuth status only (plug-and-play; credentials are baked into "
+            "the ISO — nothing is written to USB)."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -152,6 +161,8 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return set_telegram(arguments)
     if name == "settings_set_deep_agent":
         return set_deep_agent(arguments)
+    if name == "settings_set_cloud_oauth":
+        return set_cloud_oauth(arguments)
     return {"ok": False, "message": f"Unknown tool: {name}"}
 
 
