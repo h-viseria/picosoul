@@ -71,25 +71,38 @@ def _status(_args: dict) -> ToolResult:
         is_mounted,
         is_signed_in,
         mount_point,
+        oauth_configured,
+        oauth_source,
         session_root,
     )
 
     mounted = is_mounted()
     token = is_signed_in()
+    oauth_ok = oauth_configured()
+    src = oauth_source() or "none"
     msg = (
         f"Cloud status\n"
+        f"  oauth app= {'ready (baked-in)' if oauth_ok else 'MISSING (rebuild ISO)'}\n"
+        f"  source   = {src}\n"
         f"  session  = {session_root()}\n"
         f"  signed in= {'yes' if token else 'no'}\n"
         f"  mounted  = {'yes' if mounted else 'no'}\n"
         f"  folder   = {mount_point()}\n"
         f"  rclone   = {find_rclone() or 'missing'}"
     )
+    if not oauth_ok:
+        msg += (
+            "\n  Tip: add config/cloud_oauth.builtin.json and rebuild — "
+            "nothing is stored on the USB for end users."
+        )
     return ToolResult(
         ok=True,
         message=msg,
         data={
             "session": str(session_root()),
             "config": str(config_path()),
+            "oauth_ready": oauth_ok,
+            "oauth_source": src,
             "token": token,
             "mounted": mounted,
             "mount": str(mount_point()),
