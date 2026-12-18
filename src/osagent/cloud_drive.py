@@ -1,12 +1,15 @@
 """
 Session-only Google Drive mount ("Cloud" desktop icon).
 
-Tokens + VFS cache live under /tmp or /run/user — never /var/lib/picosoul.
-Unplug / reboot clears the session; nothing is retained on the USB.
+Plug-and-play: PicoSoul’s Google OAuth *app* client is baked into the ISO/payload
+(read-only). End users only sign in with Google; their tokens + VFS cache live
+under /run or /tmp and are wiped on reboot/unplug. Nothing is written to USB
+persistence for Cloud.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
@@ -14,10 +17,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 REMOTE_NAME = "cloud"
 # Prefer XDG runtime (tmpfs); fall back to /tmp (also tmpfs on live).
 _DIR_NAME = "picosoul-cloud"
+_BUILTIN_NAME = "cloud_oauth.builtin.json"
 
 
 def session_root() -> Path:
@@ -56,6 +61,157 @@ def pid_file() -> Path:
 
 def log_path() -> Path:
     return session_root() / "mount.log"
+
+
+def _mask_secret(value: str) -> str:
+    t = (value or "").strip()
+    if len(t) <= 10:
+        return "••••" if t else ""
+    return t[:6] + "…" + t[-4:]
+
+
+def _read_oauth_json(path: Path) -> dict[str, str] | None:
+    try:
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        cid = str(data.get("client_id") or "").strip()
+        secret = str(data.get("client_secret") or "").strip()
+        if cid and secret:
+            return {"client_id": cid, "client_secret": secret}
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
+    return None
+
+
+def _builtin_oauth_paths() -> list[Path]:
+    """Read-only locations shipped with the ISO/payload (never USB persistence)."""
+    paths: list[Path] = []
+    # Explicit env file
+    env_file = (os.environ.get("PICOSOUL_GDRIVE_OAUTH_FILE") or "").strip()
+    if env_file:
+        paths.append(Path(env_file))
+    # Next to this module (if someone ships a sidecar json)
+    paths.append(Path(__file__).resolve().parent / _BUILTIN_NAME)
+    # Payload / project config (baked at build time)
+    try:
+        from osagent.paths import project_root
+
+        root = project_root()
+        paths.append(root / "config" / _BUILTIN_NAME)
+    except Exception:
+        pass
+    payload = Path(
+        os.environ.get("PICOSOUL_PAYLOAD_MOUNT") or "/run/picosoul/payload"
+    )
+    paths.append(payload / "opt" / "picosoul" / "config" / _BUILTIN_NAME)
+    # Dedupe
+    seen: set[str] = set()
+    out: list[Path] = []
+    for p in paths:
+        key = str(p)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(p)
+    return out
+
+
+def load_oauth_client() -> dict[str, str]:
+    """
+    Google OAuth Desktop client for PicoSoul Cloud (app credentials).
+
+    Order: env vars → baked-in payload/config JSON.
+    Never reads/writes USB persistence. Does not use rclone’s shared client.
+    """
+    cid = (os.environ.get("PICOSOUL_GDRIVE_CLIENT_ID") or "").strip()
+    secret = (os.environ.get("PICOSOUL_GDRIVE_CLIENT_SECRET") or "").strip()
+    if cid and secret:
+        return {"client_id": cid, "client_secret": secret}
+    for path in _builtin_oauth_paths():
+        hit = _read_oauth_json(path)
+        if hit:
+            return hit
+    return {"client_id": "", "client_secret": ""}
+
+
+def oauth_configured() -> bool:
+    c = load_oauth_client()
+    return bool(c.get("client_id") and c.get("client_secret"))
+
+
+def oauth_source() -> str:
+    """Where app credentials came from (for status UI)."""
+    cid = (os.environ.get("PICOSOUL_GDRIVE_CLIENT_ID") or "").strip()
+    secret = (os.environ.get("PICOSOUL_GDRIVE_CLIENT_SECRET") or "").strip()
+    if cid and secret:
+        return "env"
+    for path in _builtin_oauth_paths():
+        if _read_oauth_json(path):
+            return str(path)
+    return ""
+
+
+def set_oauth_client(payload: dict[str, Any]) -> dict[str, Any]:
+    """
+    Cloud OAuth is plug-and-play via baked-in credentials — not saved to USB.
+
+    This endpoint only reports status (ignores writes) so Settings cannot
+    leave secrets on persistence.
+    """
+    _ = payload  # intentionally unused — no USB writes
+    snap = oauth_snapshot()
+    if snap.get("ready"):
+        return {
+            "ok": True,
+            "message": (
+                "Cloud OAuth is baked into this PicoSoul build (read-only). "
+                "No USB save needed — open the Cloud icon and sign in with Google."
+            ),
+            **snap,
+        }
+    return {
+        "ok": False,
+        "message": (
+            "This build has no baked-in Google OAuth client. "
+            "Add config/cloud_oauth.builtin.json (Desktop client id+secret) "
+            "and rebuild the payload/ISO. End users never store this on USB."
+        ),
+        **snap,
+    }
+
+
+def oauth_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
+    c = load_oauth_client()
+    ready = bool(c.get("client_id") and c.get("client_secret"))
+    src = oauth_source()
+    return {
+        "client_id": (
+            c["client_id"]
+            if reveal_secrets
+            else _mask_secret(c.get("client_id") or "")
+        ),
+        "client_secret": (
+            c["client_secret"]
+            if reveal_secrets
+            else ("••••" if c.get("client_secret") else "")
+        ),
+        "client_id_set": bool(c.get("client_id")),
+        "client_secret_set": bool(c.get("client_secret")),
+        "ready": ready,
+        "source": src,
+        "path": src if src and src != "env" else "",
+        "hint": (
+            "Plug-and-play: PicoSoul ships its own Google OAuth Desktop client "
+            "in the ISO (not on USB). Users only Google-sign-in each session; "
+            "tokens stay in RAM and vanish on reboot. "
+            "Builders: put client_id/client_secret in "
+            "config/cloud_oauth.builtin.json before building the payload "
+            "(never use rclone’s shared client — it hits rate_limit_exceeded)."
+        ),
+    }
 
 
 def find_rclone() -> str | None:
@@ -155,15 +311,20 @@ def _remote_configured() -> bool:
 def _write_remote_stub() -> None:
     conf = config_path()
     conf.parent.mkdir(parents=True, exist_ok=True)
-    # Minimal stub — OAuth fills token via reconnect
-    conf.write_text(
-        f"# PicoSoul Cloud — session only (deleted on reboot)\n"
-        f"[{REMOTE_NAME}]\n"
-        f"type = drive\n"
-        f"scope = drive\n"
-        f"config_is_local = true\n",
-        encoding="utf-8",
-    )
+    oauth = load_oauth_client()
+    cid = (oauth.get("client_id") or "").replace("\n", "").strip()
+    secret = (oauth.get("client_secret") or "").replace("\n", "").strip()
+    lines = [
+        "# PicoSoul Cloud — user token is session-only (deleted on reboot)",
+        f"[{REMOTE_NAME}]",
+        "type = drive",
+        "scope = drive",
+        "config_is_local = true",
+    ]
+    if cid and secret:
+        lines.append(f"client_id = {cid}")
+        lines.append(f"client_secret = {secret}")
+    conf.write_text("\n".join(lines) + "\n", encoding="utf-8")
     try:
         conf.chmod(0o600)
     except OSError:
@@ -188,13 +349,37 @@ def authorize(*, force: bool = False) -> bool:
         return False
     if is_signed_in() and not force:
         return True
+
+    if not oauth_configured():
+        print("", flush=True)
+        print("  This PicoSoul build has no baked-in Google OAuth client.", flush=True)
+        print(
+            "  (rclone’s shared app is rate-limited — we never use it.)",
+            flush=True,
+        )
+        print("", flush=True)
+        print("  Builder (once, not on the USB):", flush=True)
+        print("    1) Google Cloud → enable Drive API", flush=True)
+        print("    2) Create OAuth client ID (Desktop app)", flush=True)
+        print("    3) Write config/cloud_oauth.builtin.json", flush=True)
+        print("    4) Rebuild payload/ISO", flush=True)
+        print("", flush=True)
+        print(
+            "  End users: plug in → open Cloud → Google sign-in. "
+            "Nothing stored on USB.",
+            flush=True,
+        )
+        print("", flush=True)
+        return False
+
     if not _remote_configured() or force:
         _write_remote_stub()
 
     print("", flush=True)
     print("  Cloud — Google Drive (this session only)", flush=True)
+    print("  Using your Google OAuth client (not rclone’s shared app).", flush=True)
     print("  A browser window will open for Google sign-in.", flush=True)
-    print("  Nothing is saved on the USB; reboot / unplug clears access.", flush=True)
+    print("  User access is wiped on reboot / unplug.", flush=True)
     print("", flush=True)
 
     # reconnect opens local auth flow when config_is_local
@@ -232,21 +417,27 @@ def authorize(*, force: bool = False) -> bool:
                 conf.unlink()
         except OSError:
             pass
+        oauth = load_oauth_client()
+        create_cmd = [
+            rclone,
+            "config",
+            "create",
+            REMOTE_NAME,
+            "drive",
+            "scope",
+            "drive",
+            "config_is_local",
+            "true",
+            "client_id",
+            oauth["client_id"],
+            "client_secret",
+            oauth["client_secret"],
+            "--config",
+            str(config_path()),
+            "--non-interactive",
+        ]
         create = subprocess.run(
-            [
-                rclone,
-                "config",
-                "create",
-                REMOTE_NAME,
-                "drive",
-                "scope",
-                "drive",
-                "config_is_local",
-                "true",
-                "--config",
-                str(config_path()),
-                "--non-interactive",
-            ],
+            create_cmd,
             env=_env(),
             capture_output=True,
             text=True,
