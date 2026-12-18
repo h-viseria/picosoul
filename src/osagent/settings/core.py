@@ -220,6 +220,7 @@ def get_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
         },
         "telegram": _telegram_snapshot(reveal_secrets=reveal_secrets),
         "deep_agent": _deep_agent_snapshot(),
+        "cloud": _cloud_snapshot(reveal_secrets=reveal_secrets),
     }
 
 
@@ -417,6 +418,25 @@ def set_deep_agent(payload: dict[str, Any]) -> dict[str, Any]:
     from osagent.deep_agent import set_deep_agent as _set
 
     return _set(payload)
+
+
+def _cloud_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
+    try:
+        from osagent.cloud_drive import oauth_snapshot
+
+        return oauth_snapshot(reveal_secrets=reveal_secrets)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ready": False,
+            "error": str(exc),
+            "hint": "Cloud OAuth settings unavailable.",
+        }
+
+
+def set_cloud_oauth(payload: dict[str, Any]) -> dict[str, Any]:
+    from osagent.cloud_drive import set_oauth_client
+
+    return set_oauth_client(payload)
 
 
 def set_default_app(category: str, app: str, *, apply: bool = True) -> dict[str, Any]:
