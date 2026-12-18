@@ -27,6 +27,7 @@ function showSection(id) {
     apps: "Default apps",
     desktop: "Desktop",
     telegram: "Telegram",
+    cloud: "Cloud",
     deep: "Deep Agent",
     system: "System",
   };
@@ -160,6 +161,7 @@ function fillSystem(s) {
     "Config local:  " + s.system.config_local,
     "Defaults JSON: " + s.defaults.path,
     "Telegram JSON: " + ((s.telegram && s.telegram.path) || ""),
+    "Cloud OAuth:   " + ((s.cloud && s.cloud.path) || ""),
     "Deep Agent:    " + ((s.deep_agent && s.deep_agent.path) || ""),
     "",
     s.system.persistence_hint,
@@ -197,12 +199,21 @@ function fillDeepAgent(s) {
   $("#deep-status").textContent = st;
 }
 
+function fillCloud(s) {
+  const c = s.cloud || {};
+  $("#cloud-hint").textContent = c.hint || "";
+  $("#cloud-status").textContent = c.ready
+    ? "Status: baked-in OAuth ready" + (c.source ? " (" + c.source + ")" : "") + " — open Cloud and Google-sign-in."
+    : "Status: this build has no baked-in OAuth client — rebuild with config/cloud_oauth.builtin.json.";
+}
+
 async function reload() {
   snapshot = await api("/api/snapshot");
   fillLlm(snapshot);
   fillApps(snapshot);
   fillDesktop(snapshot);
   fillTelegram(snapshot);
+  fillCloud(snapshot);
   fillDeepAgent(snapshot);
   fillSystem(snapshot);
 }
