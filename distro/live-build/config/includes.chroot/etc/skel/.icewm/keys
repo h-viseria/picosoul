@@ -1,0 +1,4 @@
+# PicoSoul IceWM keys (Windows-like)
+# Win+D = minimize all / show desktop (toggle)
+key "Super+d"		icesh -e "showdesktop"
+key "Super+D"		icesh -e "showdesktop"
