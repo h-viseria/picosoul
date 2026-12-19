@@ -204,7 +204,7 @@ function fillCloud(s) {
   $("#cloud-hint").textContent = c.hint || "";
   $("#cloud-status").textContent = c.ready
     ? "Status: baked-in OAuth ready" + (c.source ? " (" + c.source + ")" : "") + " — open Cloud and Google-sign-in."
-    : "Status: this build has no baked-in OAuth client — rebuild with config/cloud_oauth.builtin.json.";
+    : "Status: this build has no baked-in OAuth client — rebuild with Actions secrets or a local gitignored json.";
 }
 
 async function reload() {
