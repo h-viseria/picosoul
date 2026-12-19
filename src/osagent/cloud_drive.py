@@ -176,8 +176,10 @@ def set_oauth_client(payload: dict[str, Any]) -> dict[str, Any]:
         "ok": False,
         "message": (
             "This build has no baked-in Google OAuth client. "
-            "Add config/cloud_oauth.builtin.json (Desktop client id+secret) "
-            "and rebuild the payload/ISO. End users never store this on USB."
+            "CI: set Actions secrets PICOSOUL_GDRIVE_CLIENT_ID and "
+            "PICOSOUL_GDRIVE_CLIENT_SECRET, then rebuild. "
+            "Local: add gitignored config/cloud_oauth.builtin.json. "
+            "End users never store this on USB."
         ),
         **snap,
     }
@@ -207,9 +209,9 @@ def oauth_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
             "Plug-and-play: PicoSoul ships its own Google OAuth Desktop client "
             "in the ISO (not on USB). Users only Google-sign-in each session; "
             "tokens stay in RAM and vanish on reboot. "
-            "Builders: put client_id/client_secret in "
-            "config/cloud_oauth.builtin.json before building the payload "
-            "(never use rclone’s shared client — it hits rate_limit_exceeded)."
+            "Builders: inject PICOSOUL_GDRIVE_CLIENT_ID/SECRET at payload "
+            "build (GitHub Actions secrets), or a local gitignored "
+            "config/cloud_oauth.builtin.json. Never commit secrets."
         ),
     }
 
@@ -361,7 +363,7 @@ def authorize(*, force: bool = False) -> bool:
         print("  Builder (once, not on the USB):", flush=True)
         print("    1) Google Cloud → enable Drive API", flush=True)
         print("    2) Create OAuth client ID (Desktop app)", flush=True)
-        print("    3) Write config/cloud_oauth.builtin.json", flush=True)
+        print("    3) Add GitHub Actions secrets (or local gitignored json)", flush=True)
         print("    4) Rebuild payload/ISO", flush=True)
         print("", flush=True)
         print(
