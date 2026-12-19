@@ -402,7 +402,9 @@ def open_file_in_app(path: Path, app: str | None = None) -> ToolResult:
         else:
             import subprocess
 
-            subprocess.Popen(["xdg-open", str(path)])
+            from osagent.gui_spawn import popen_gui
+
+            popen_gui(["xdg-open", str(path)])
     except OSError as exc:
         return ToolResult(ok=False, message=f"Could not open {path.name}: {exc}")
 
@@ -449,7 +451,9 @@ def open_folder_path(folder: Path, *, select: Path | None = None) -> ToolResult:
             else:
                 subprocess.Popen(["open", str(folder)])
         else:
-            subprocess.Popen(["xdg-open", str(folder)])
+            from osagent.gui_spawn import popen_gui
+
+            popen_gui(["xdg-open", str(folder)])
     except OSError as exc:
         return ToolResult(ok=False, message=f"Could not open folder {folder}: {exc}")
     shown = str(folder if select_path is None else select_path.parent)
