@@ -120,6 +120,17 @@ def main(argv: list[str] | None = None) -> int:
     host = resolve_platform(cfg.agent.platform)
     tools = build_registry(host)
 
+    # Repair fonts/tmp so Brave/Chromium does not spam this terminal
+    from osagent.platform_info import HostOS
+
+    if host == HostOS.LINUX:
+        try:
+            from osagent.tools.web_open import _repair_linux_browser_env
+
+            _repair_linux_browser_env()
+        except Exception:
+            pass
+
     if args.list_tools:
         print(f"Platform: {host.value}")
         for tool in tools.list_tools():
