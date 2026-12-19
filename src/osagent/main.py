@@ -106,6 +106,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"osagent {__version__}")
         return 0
 
+    # Backspace / arrows / history for every interactive prompt in this process
+    try:
+        from osagent.tty_edit import enable_line_editing
+
+        enable_line_editing()
+    except Exception:
+        pass
+
     from pathlib import Path
 
     cfg = load_config(Path(args.config) if args.config else None)
