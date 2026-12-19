@@ -76,7 +76,8 @@ _ROUTING_WINDOWS = """Routing hints (Windows):
 - CLI only: 'start audio' / 'stop audio' for Vosk (not a tool)
 - live facts / prices / news / "what is the current…" → web.fetch (LLM answers from page text). Never curl/grep.
 - open site in browser → web.open; browser search UI → web.search
-- desktop app → app.launch; recent docs → files.open_recent
+- desktop app → app.launch (detached; logs stay off this terminal); recent docs → files.open_recent
+- open brave / libreoffice / writer / vlc / settings → app.launch or settings.open
 - printers / display / bluetooth / volume / battery → windows.* tools
 - deep agent (opt-in Goose): enable/disable deep agent; use deep agent <task>
 - If no catalog tool fits → windows.powershell.run
@@ -97,6 +98,7 @@ _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never wind
 - install/uninstall PicoSurf → linux.packages.install|remove packages=picosurf (GitHub .deb; dpkg name pico-surf; reinstall/force for latest; OK with Brave)
 - install/uninstall Goose CLI → linux.packages.install|remove packages=goose (GitHub tarball → ~/.local/bin; reinstall/force; purge drops ~/.config/goose)
 - open my files / downloads / documents / photos → files.open_place (user $HOME layout; not /var/lib)
+- open brave / firefox / picosurf / libreoffice / writer / calc / vlc / settings / terminal → app.launch or settings.open (detached; app logs stay off this terminal)
 - open cloud / google drive / sign out of cloud → cloud.open|logout|status (session-only rclone mount; wiped on reboot)
 - fix it / try again / still failing → retry last failed install/uninstall with debug_loop
 - service status/start/stop/restart/list/failed → linux.service.*
