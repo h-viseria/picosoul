@@ -7,6 +7,8 @@ BLUE="#1565C0"
 if command -v picosoul-fix-netconf >/dev/null 2>&1; then
   picosoul-fix-netconf >/dev/null 2>&1 || sudo -n picosoul-fix-netconf >/dev/null 2>&1 || true
 fi
+# Chromium/Brave puffpatch needs a sticky world-writable /tmp
+chmod 1777 /tmp /var/tmp 2>/dev/null || sudo -n chmod 1777 /tmp /var/tmp 2>/dev/null || true
 
 # Root colour immediately (icewm-session already started icewmbg from prefs)
 if command -v xsetroot >/dev/null 2>&1; then
