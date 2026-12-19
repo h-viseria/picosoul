@@ -706,8 +706,12 @@ def _match_app_launch(lower: str) -> IntentMatch | None:
         return None
 
     target = m.group(1).strip(" .")
-    if not target or target in {"settings", "file", "folder", "this", "browser"}:
+    if not target or target in {"file", "folder", "this"}:
         return None
+    if target in {"settings", "picosoul settings"}:
+        return IntentMatch("settings.open", {}, "open settings UI")
+    if target in {"browser", "web browser"}:
+        return IntentMatch("app.launch", {"target": "browser"}, "launch browser")
 
     # Never treat websites / YouTube / web searches as apps
     if re.search(r"\byoutube\.?com?\b|\bon\s+youtube\b|\bhttps?://", target):
@@ -890,6 +894,7 @@ def _match_linux_sysadmin(lower: str, *, raw: str = "") -> IntentMatch | None:
     # Open My Files / Downloads / … in the file manager (before path queries)
     m = re.search(
         r"\b(?:open|show|launch)\b.+\b(?:file\s*manager|my\s*files|files\s*app)\b|"
+        r"\b(?:open|show|launch)\b\s+(?:the\s+)?files\b|"
         r"\b(?:open|show)\b.+\b(?P<place>downloads?|documents?|photos?|pictures?|"
         r"videos?|movies?|personal|desktop|home\s+folder|my\s+home)\b|"
         r"\b(?:go\s+to|open)\b\s+(?P<place2>downloads?|documents?|photos?|personal)\b",
