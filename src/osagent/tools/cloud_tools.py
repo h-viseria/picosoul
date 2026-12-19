@@ -92,8 +92,8 @@ def _status(_args: dict) -> ToolResult:
     )
     if not oauth_ok:
         msg += (
-            "\n  Tip: add config/cloud_oauth.builtin.json and rebuild — "
-            "nothing is stored on the USB for end users."
+            "\n  Tip: rebuild with Actions secrets "
+            "PICOSOUL_GDRIVE_CLIENT_ID/SECRET — nothing is stored on USB."
         )
     return ToolResult(
         ok=True,
