@@ -360,9 +360,9 @@ def build_tools() -> list[Tool]:
             id="app.launch",
             description=(
                 "Launch a desktop application by name or path. Resolves aliases "
-                "(chrome, excel, …) then fuzzy-searches Desktop/Downloads/Start "
-                "Menu if needed (e.g. 'gnucash', 'GnuCashPortable'). "
-                "Do NOT use for websites/URLs — use web.open instead."
+                "(brave, libreoffice, writer, excel, settings, …) then PATH / "
+                ".desktop files. Apps start detached so their logs stay off "
+                "the agent terminal. Do NOT use for websites/URLs — use web.open."
             ),
             parameters={
                 "type": "object",
@@ -419,6 +419,10 @@ def _apps_defaults(args: dict) -> ToolResult:
 
 
 def _settings_open(_args: dict) -> ToolResult:
+    if platform.system() == "Linux":
+        from osagent.tools.linux_launch import launch_linux_app
+
+        return launch_linux_app("settings")
     from osagent.settings.core import open_settings_ui
 
     r = open_settings_ui(open_browser=True)
@@ -451,7 +455,9 @@ def _open_path(args: dict) -> ToolResult:
     elif platform.system() == "Darwin":
         subprocess.Popen(["open", str(path)])
     else:
-        subprocess.Popen(["xdg-open", str(path)])
+        from osagent.gui_spawn import popen_gui
+
+        popen_gui(["xdg-open", str(path)])
     return ToolResult(ok=True, message=f"Opened {path}")
 
 
@@ -526,7 +532,9 @@ def _open_place(args: dict) -> ToolResult:
     # Prefer pcmanfm on Linux so we always land on the place (not a stale window)
     if platform.system() == "Linux" and shutil.which("pcmanfm"):
         try:
-            subprocess.Popen(["pcmanfm", str(target)])
+            from osagent.gui_spawn import popen_gui
+
+            popen_gui(["pcmanfm", str(target)])
             return ToolResult(ok=True, message=f"Opened {target}", data={"path": str(target)})
         except OSError:
             pass
@@ -720,7 +728,9 @@ def _launch_app(args: dict) -> ToolResult:
             )
         cmd = [resolved, *extra]
     try:
-        subprocess.Popen(cmd, shell=False)
+        from osagent.gui_spawn import popen_gui
+
+        popen_gui(cmd)
     except OSError as exc:
         return ToolResult(ok=False, message=f"Failed to launch {target}: {exc}")
     return ToolResult(ok=True, message=f"Launched {cmd[0]}")
