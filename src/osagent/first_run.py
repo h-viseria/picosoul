@@ -869,8 +869,10 @@ def _install_desktop_launcher(
                 exec_line = bundle.link_name
             icon = _icon_for_bundle(bundle, Path(exec_line), flavor=flavor)
 
+    if flavor in {"brave", "picosurf", "firefox"} and which("picosoul-quiet"):
+        exec_line = f"picosoul-quiet {exec_line}"
     if " " in exec_line:
-        exec_field = f'"{exec_line}"'
+        exec_field = f'"{exec_line}"' if not exec_line.startswith("picosoul-quiet ") else exec_line
     else:
         exec_field = exec_line
 
