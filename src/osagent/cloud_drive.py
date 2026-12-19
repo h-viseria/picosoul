@@ -601,12 +601,9 @@ def open_folder() -> bool:
         if not shutil.which(cmd[0]):
             continue
         try:
-            subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
+            from osagent.gui_spawn import popen_gui
+
+            popen_gui(cmd)
             return True
         except OSError:
             continue
