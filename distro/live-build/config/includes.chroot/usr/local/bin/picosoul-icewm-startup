@@ -23,15 +23,20 @@ if command -v icewmbg >/dev/null 2>&1; then
   fi
 fi
 
-# Clipboard-friendly xterm resources (touchpad: hold-drag select, Ctrl+Shift+C/V)
+# Clipboard-friendly xterm resources (right-click paste; Ctrl+Shift+C/V)
+if [ -f /etc/skel/.Xresources ]; then
+  cp -f /etc/skel/.Xresources "$HOME/.Xresources" 2>/dev/null || true
+fi
 if command -v xrdb >/dev/null 2>&1; then
   for f in /etc/skel/.Xresources "$HOME/.Xresources"; do
     [ -f "$f" ] || continue
     xrdb -merge "$f" >/dev/null 2>&1 || true
   done
 fi
-if [ -f /etc/skel/.Xresources ] && [ ! -f "$HOME/.Xresources" ]; then
-  cp -f /etc/skel/.Xresources "$HOME/.Xresources" 2>/dev/null || true
+# Win+D show desktop — ISO keys win over stale persistence
+if [ -f /etc/skel/.icewm/keys ]; then
+  mkdir -p "$HOME/.icewm" 2>/dev/null || true
+  cp -f /etc/skel/.icewm/keys "$HOME/.icewm/keys" 2>/dev/null || true
 fi
 
 # Agent terminal — only if wrapper exists (payload bootstrap happens inside)
