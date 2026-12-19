@@ -26,7 +26,8 @@ def build_tools() -> list[Tool]:
                 "Run a bash command when no specialized tool fits. Prefer catalog "
                 "tools first. Pass full command + short rationale. Write/delete/"
                 "service changes require confirmation; dangerous patterns are blocked. "
-                "Do NOT curl/wget/grep websites for live facts or prices — use web.fetch."
+                "Do NOT curl/wget/grep websites for live facts or prices — use web.fetch. "
+                "Launch desktop apps with app.launch (detached), not a shell command."
             ),
             parameters={
                 "type": "object",
@@ -550,7 +551,8 @@ def build_tools() -> list[Tool]:
         Tool(
             id="linux.settings.open",
             description=(
-                "Open desktop settings (gnome/kde/xfce). Often unavailable in WSL."
+                "Open PicoSoul Settings on the live desktop, or gnome/kde/xfce "
+                "settings elsewhere. Often unavailable in WSL."
             ),
             parameters={
                 "type": "object",
@@ -690,6 +692,11 @@ def _shell_run(args: dict) -> ToolResult:
             return ToolResult(ok=False, message="Cancelled by user.")
         if answer not in {"y", "yes"}:
             return ToolResult(ok=False, message="Cancelled by user.")
+    from osagent.tools.linux_launch import maybe_launch_gui_shell
+
+    gui = maybe_launch_gui_shell(command)
+    if gui is not None:
+        return gui
     timeout = max(5, min(int(args.get("timeout_sec") or 90), 600))
     code, out, err = run_cmd(
         ["bash", "-lc", command],
@@ -2168,6 +2175,10 @@ def _users_who(_args: dict) -> ToolResult:
 
 def _open_settings(args: dict) -> ToolResult:
     panel = (args.get("panel") or "").strip().lower()
+    if which("picosoul-settings"):
+        from osagent.tools.linux_launch import launch_linux_app
+
+        return launch_linux_app("settings")
     candidates: list[list[str]] = []
     if which("gnome-control-center"):
         cmd = ["gnome-control-center"]
@@ -2187,7 +2198,9 @@ def _open_settings(args: dict) -> ToolResult:
         )
     import subprocess
 
-    subprocess.Popen(candidates[0])
+    from osagent.gui_spawn import popen_gui
+
+    popen_gui(candidates[0])
     return ToolResult(ok=True, message=f"Launched {' '.join(candidates[0])}")
 
 
