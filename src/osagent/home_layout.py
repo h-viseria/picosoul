@@ -183,7 +183,7 @@ def _write_pcmanfm_config(h: Path) -> None:
         "[config]\n"
         "bm_open_method=0\n"
         "su_cmd=gksu %s\n"
-        "terminal=xterm\n"
+        "terminal=picosoul-xterm\n"
         "archiver=file-roller\n"
         "\n"
         "[volume]\n"
