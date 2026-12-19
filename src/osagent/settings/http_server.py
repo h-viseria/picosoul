@@ -163,11 +163,9 @@ def _open_browser(url: str) -> None:
     opened = False
     for cmd in candidates:
         try:
-            subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            from osagent.gui_spawn import popen_gui
+
+            popen_gui(cmd)
             opened = True
             break
         except OSError:
