@@ -10,6 +10,10 @@ fi
 
 # Prefer colour + image only when wallpaper file looks present (size > 1KB)
 mkdir -p "$HOME/.icewm" 2>/dev/null || true
+# Load Win+D before IceWM starts (startup is too late for key maps)
+if [ -f /etc/skel/.icewm/keys ]; then
+  cp -f /etc/skel/.icewm/keys "$HOME/.icewm/keys" 2>/dev/null || true
+fi
 if [ -s "$WALL" ] && [ "$(wc -c <"$WALL" 2>/dev/null || echo 0)" -gt 1024 ]; then
   printf '%s\n' \
     "DesktopBackgroundImage=\"$WALL\"" \
