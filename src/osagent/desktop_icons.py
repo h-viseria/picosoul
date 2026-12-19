@@ -401,10 +401,19 @@ def _install_one(app: DesktopApp) -> Path | None:
                 # Ensure Name= is friendly
                 lines = []
                 saw_name = False
+                quiet = which("picosoul-quiet")
+                browser_ids = {"brave", "firefox", "picosurf"}
                 for ln in text.splitlines():
                     if ln.startswith("Name=") and not ln.startswith("Name["):
                         lines.append(f"Name={app.name}")
                         saw_name = True
+                    elif (
+                        quiet
+                        and app.id in browser_ids
+                        and ln.startswith("Exec=")
+                        and "picosoul-quiet" not in ln
+                    ):
+                        lines.append("Exec=" + quiet + " " + ln[5:])
                     else:
                         lines.append(ln)
                 if not saw_name:
