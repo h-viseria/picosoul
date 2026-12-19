@@ -103,12 +103,21 @@ jobs:
           find distro/live-build/config/includes.chroot/usr/local/bin -type f -exec chmod +x {} \;
 
       - name: Build payload squashfs
+        env:
+          # App OAuth for Cloud — never committed; baked into squashfs only.
+          PICOSOUL_GDRIVE_CLIENT_ID: ${{ secrets.PICOSOUL_GDRIVE_CLIENT_ID }}
+          PICOSOUL_GDRIVE_CLIENT_SECRET: ${{ secrets.PICOSOUL_GDRIVE_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           chmod +x scripts/distro/build_payload.sh
           bash -n scripts/distro/build_payload.sh
           ls -la requirements-payload.txt scripts/distro/requirements-payload.txt requirements.txt || true
           command -v python3.11
+          if [[ -z "${PICOSOUL_GDRIVE_CLIENT_ID:-}" || -z "${PICOSOUL_GDRIVE_CLIENT_SECRET:-}" ]]; then
+            echo "WARN: PICOSOUL_GDRIVE_CLIENT_ID/SECRET secrets missing — Cloud sign-in will not work in this build."
+          else
+            echo "Cloud OAuth secrets present (values not printed)."
+          fi
           ./scripts/distro/build_payload.sh
           SIZE=$(wc -c < out/iso/picosoul-payload.squashfs)
           echo "payload bytes=$SIZE"
