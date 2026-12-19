@@ -482,14 +482,9 @@ def open_url(url: str, *, browser: str | None = None) -> ToolResult:
         cmd = _linux_browser_cmd(final, browser_key)
         if cmd:
             try:
-                subprocess.Popen(  # noqa: S603
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                    close_fds=True,
-                )
+                from osagent.gui_spawn import popen_gui
+
+                popen_gui(cmd)
                 return ToolResult(
                     ok=True,
                     message=f"Opened {final}",
