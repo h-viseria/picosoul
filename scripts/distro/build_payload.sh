@@ -47,6 +47,43 @@ rsync -a \
   --exclude 'models' \
   "$ROOT/config" "$STAGE/"
 
+# Bake Cloud Google OAuth app credentials into the payload (read-only on live).
+# Prefer CI/runtime env; else keep a local gitignored config/cloud_oauth.builtin.json.
+# Never print secret values.
+bake_cloud_oauth() {
+  local dest="$STAGE/config/cloud_oauth.builtin.json"
+  mkdir -p "$STAGE/config"
+  if [[ -n "${PICOSOUL_GDRIVE_CLIENT_ID:-}" && -n "${PICOSOUL_GDRIVE_CLIENT_SECRET:-}" ]]; then
+    python3 - "$dest" <<'PY'
+import json, os, sys
+from pathlib import Path
+dest = Path(sys.argv[1])
+cid = os.environ.get("PICOSOUL_GDRIVE_CLIENT_ID", "").strip()
+secret = os.environ.get("PICOSOUL_GDRIVE_CLIENT_SECRET", "").strip()
+dest.write_text(
+    json.dumps({"client_id": cid, "client_secret": secret}, indent=2) + "\n",
+    encoding="utf-8",
+)
+PY
+    chmod 644 "$dest"
+    log "Cloud OAuth client baked into payload (from env)"
+    return 0
+  fi
+  if [[ -f "$dest" ]]; then
+    log "Cloud OAuth client present in staged config (local file)"
+    return 0
+  fi
+  if [[ -f "$ROOT/config/cloud_oauth.builtin.json" ]]; then
+    cp -f "$ROOT/config/cloud_oauth.builtin.json" "$dest"
+    chmod 644 "$dest"
+    log "Cloud OAuth client copied from local config (not printed)"
+    return 0
+  fi
+  log "WARN: no Cloud OAuth client — set PICOSOUL_GDRIVE_CLIENT_ID/SECRET or add config/cloud_oauth.builtin.json"
+}
+
+bake_cloud_oauth
+
 if [[ ! -d "$STAGE/src/osagent" ]]; then
   log "ERROR: $STAGE/src/osagent missing after rsync"
   ls -la "$STAGE/src" || true
