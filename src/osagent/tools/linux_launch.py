@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 from datetime import datetime
 from pathlib import Path
 
@@ -42,10 +41,66 @@ _BROWSER_ALIASES: dict[str, tuple[str, ...]] = {
     "chrome": ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"),
     "google chrome": ("google-chrome", "google-chrome-stable", "chromium"),
     "brave": ("brave-browser", "brave"),
+    "brave browser": ("brave-browser", "brave"),
+    "brave-browser": ("brave-browser", "brave"),
     "picosurf": ("picosurf",),
     "pico surf": ("picosurf",),
+    "pico-surf": ("picosurf",),
     "firefox": ("firefox", "firefox-esr"),
+    "firefox esr": ("firefox-esr", "firefox"),
+    "firefox-esr": ("firefox-esr", "firefox"),
     "edge": ("microsoft-edge", "microsoft-edge-stable"),
+    "browser": (
+        "brave-browser",
+        "brave",
+        "picosurf",
+        "firefox",
+        "firefox-esr",
+        "chromium",
+        "chromium-browser",
+    ),
+    "web browser": (
+        "brave-browser",
+        "brave",
+        "picosurf",
+        "firefox",
+        "firefox-esr",
+        "chromium",
+        "chromium-browser",
+    ),
+}
+
+# Friendly names → launch_linux_app keys / binaries
+_FRIENDLY: dict[str, str] = {
+    "libreoffice": "libreoffice",
+    "libre office": "libreoffice",
+    "office": "libreoffice",
+    "writer": "word",
+    "libreoffice writer": "word",
+    "libreoffice-writer": "word",
+    "lowriter": "word",
+    "calc": "excel",
+    "libreoffice calc": "excel",
+    "libreoffice-calc": "excel",
+    "localc": "excel",
+    "impress": "powerpoint",
+    "libreoffice impress": "powerpoint",
+    "libreoffice-impress": "powerpoint",
+    "loimpress": "powerpoint",
+    "files": "pcmanfm",
+    "file manager": "pcmanfm",
+    "my files": "pcmanfm",
+    "pcmanfm": "pcmanfm",
+    "terminal": "picosoul-xterm",
+    "xterm": "picosoul-xterm",
+    "picosoul-xterm": "picosoul-xterm",
+    "soffice": "libreoffice",
+    "evince": "evince",
+    "document viewer": "evince",
+    "pdf viewer": "evince",
+    "eog": "eog",
+    "image viewer": "eog",
+    "photo viewer": "eog",
 }
 
 
@@ -99,6 +154,37 @@ def launch_linux_app(
         return ToolResult(ok=False, message="No app name given")
 
     key = raw.lower().strip()
+    key = _FRIENDLY.get(key, key)
+
+    # TUI helpers need their own xterm so they never steal the agent prompt
+    tui = _TUI.get(key)
+    if tui:
+        command, title, label = tui
+        return _launch_in_xterm(command, title=title, label=label)
+
+    if key in {"picosoul-xterm", "xterm", "terminal"}:
+        term = which("picosoul-xterm") or which("xterm")
+        if term:
+            return _popen([term], label="terminal")
+        return ToolResult(ok=False, message="No terminal found (picosoul-xterm / xterm).")
+
+    if key == "pcmanfm":
+        resolved = which("pcmanfm")
+        if resolved:
+            target_dir = extra[0] if extra else str(Path.home())
+            return _popen([resolved, target_dir, *extra[1:]], label="My Files")
+        return ToolResult(ok=False, message="File manager not found (pcmanfm).")
+
+    # LibreOffice suite (not Writer/Calc/Impress specifically)
+    if key == "libreoffice":
+        resolved = which("libreoffice") or which("soffice")
+        if resolved:
+            return _popen([resolved, *extra], label="LibreOffice")
+        return ToolResult(
+            ok=False,
+            message="LibreOffice not installed. Say: install libreoffice",
+            data={"target": raw, "install": "libreoffice"},
+        )
 
     # Remap office/media kinds through user prefs (LibreOffice vs ArtCraft, VLC, …)
     if key in {
@@ -134,6 +220,14 @@ def launch_linux_app(
             resolved = which(cand)
             if resolved:
                 return _popen([resolved, *extra], label=cand)
+        return ToolResult(
+            ok=False,
+            message=(
+                f"Browser not found for {raw}. "
+                "Install Brave, PicoSurf, or Firefox, then try again."
+            ),
+            data={"target": raw, "missing": key},
+        )
 
     # ArtCraft apps
     if key in _CRAFT:
@@ -194,7 +288,9 @@ def launch_linux_app(
                     )
             if blank is not None:
                 try:
-                    subprocess.Popen(["xdg-open", str(blank)])
+                    from osagent.gui_spawn import popen_gui
+
+                    popen_gui(["xdg-open", str(blank)])
                     return ToolResult(
                         ok=True,
                         message=f"Opened new text file: {blank}",
@@ -230,7 +326,11 @@ def launch_linux_app(
             return _popen(
                 cmd,
                 label=label,
-                message=f"Opened new {label} document" if new_document else f"Launched {label}",
+                message=(
+                    f"Opened new {label} document (detached from this terminal)."
+                    if new_document
+                    else f"Launched {label} (detached from this terminal)."
+                ),
             )
 
         return ToolResult(
@@ -245,11 +345,28 @@ def launch_linux_app(
             data={"target": raw, "install": apt_pkg, "missing": "libreoffice"},
         )
 
-    # Generic: PATH lookup (also try dashed names)
-    for cand in (raw, raw.replace(" ", "-"), raw.replace(" ", "")):
-        resolved = shutil.which(cand)
+    # Generic: PATH lookup (friendly remaps, dashed names, then .desktop files)
+    seen: set[str] = set()
+    for cand in (
+        key,
+        raw,
+        raw.lower(),
+        key.replace(" ", "-"),
+        raw.replace(" ", "-"),
+        key.replace(" ", ""),
+        raw.replace(" ", ""),
+    ):
+        name = (cand or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        resolved = shutil.which(name)
         if resolved:
-            return _popen([resolved, *extra], label=cand)
+            return _popen([resolved, *extra], label=name)
+
+    desktop = _launch_from_desktop(key, extra) or _launch_from_desktop(raw, extra)
+    if desktop is not None:
+        return desktop
 
     return ToolResult(
         ok=False,
@@ -258,13 +375,251 @@ def launch_linux_app(
     )
 
 
+# Interactive helpers: own xterm, detached from the agent TTY
+_TUI: dict[str, tuple[str, str, str]] = {
+    "settings": ("picosoul-settings", "PicoSoul-Settings", "Settings"),
+    "picosoul settings": ("picosoul-settings", "PicoSoul-Settings", "Settings"),
+    "picosoul-settings": ("picosoul-settings", "PicoSoul-Settings", "Settings"),
+    "llm setup": ("picosoul-setup-llm", "PicoSoul-LLM-setup", "LLM setup"),
+    "llm-setup": ("picosoul-setup-llm", "PicoSoul-LLM-setup", "LLM setup"),
+    "setup llm": ("picosoul-setup-llm", "PicoSoul-LLM-setup", "LLM setup"),
+    "picosoul-setup-llm": ("picosoul-setup-llm", "PicoSoul-LLM-setup", "LLM setup"),
+    "default apps": ("picosoul-setup-defaults", "PicoSoul-Default-apps", "Default apps"),
+    "defaults setup": ("picosoul-setup-defaults", "PicoSoul-Default-apps", "Default apps"),
+    "picosoul-setup-defaults": (
+        "picosoul-setup-defaults",
+        "PicoSoul-Default-apps",
+        "Default apps",
+    ),
+    "remove apps": ("picosoul-remove-apps", "PicoSoul-Remove-apps", "Remove apps"),
+    "picosoul-remove-apps": ("picosoul-remove-apps", "PicoSoul-Remove-apps", "Remove apps"),
+    "cloud": ("picosoul-cloud", "Cloud", "Cloud"),
+    "picosoul-cloud": ("picosoul-cloud", "Cloud", "Cloud"),
+}
+
+
+def _launch_settings() -> ToolResult:
+    """Open PicoSoul Settings in a detached terminal (logs stay off the agent TTY)."""
+    return _launch_in_xterm("picosoul-settings", title="PicoSoul-Settings", label="Settings")
+
+
+def _launch_in_xterm(command: str, *, title: str, label: str) -> ToolResult:
+    from osagent.gui_spawn import popen_gui
+
+    resolved = which(command) or command
+    term = which("picosoul-xterm") or which("xterm")
+    try:
+        if term and (which(command) or Path(resolved).is_file()):
+            popen_gui(
+                [
+                    term,
+                    "-T",
+                    title,
+                    "-geometry",
+                    "100x32+80+80",
+                    "-e",
+                    resolved,
+                ]
+            )
+            return ToolResult(
+                ok=True,
+                message=f"Opened {label} in its own window (detached from this terminal).",
+                data={"app": command, "detached": True},
+            )
+        if command == "picosoul-settings" and os.name != "nt":
+            from osagent.settings.core import open_settings_ui
+
+            r = open_settings_ui(open_browser=True)
+            return ToolResult(
+                ok=bool(r.get("ok")),
+                message=str(r.get("message") or "Opened Settings"),
+                data=r,
+            )
+        return ToolResult(
+            ok=False,
+            message=f"{label} is not available on this system.",
+            data={"app": command},
+        )
+    except OSError as exc:
+        return ToolResult(ok=False, message=f"Could not open {label}: {exc}")
+
+
+def _desktop_dirs() -> list[Path]:
+    home = Path.home()
+    return [
+        home / "Desktop",
+        home / ".local" / "share" / "applications",
+        Path("/usr/local/share/applications"),
+        Path("/usr/share/applications"),
+    ]
+
+
+def _parse_desktop(path: Path) -> tuple[str, list[str], bool] | None:
+    """Return (Name, argv, needs_terminal) from a .desktop file."""
+    import shlex
+
+    name = path.stem
+    exec_line = ""
+    needs_term = False
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    in_entry = False
+    for raw_ln in text.splitlines():
+        ln = raw_ln.strip()
+        if ln.startswith("[") and ln.endswith("]"):
+            in_entry = ln.lower() == "[desktop entry]"
+            continue
+        if not in_entry or not ln or ln.startswith("#"):
+            continue
+        if ln.startswith("Name=") and not ln.startswith("Name["):
+            name = ln[5:].strip() or name
+        elif ln.startswith("Exec="):
+            exec_line = ln[5:].strip()
+        elif ln.startswith("Terminal="):
+            needs_term = ln.split("=", 1)[1].strip().lower() in {"true", "1", "yes"}
+        elif ln.startswith("NoDisplay=") and ln.split("=", 1)[1].strip().lower() == "true":
+            return None
+        elif ln.startswith("Hidden=") and ln.split("=", 1)[1].strip().lower() == "true":
+            return None
+    if not exec_line:
+        return None
+    cleaned = re_desktop_exec(exec_line)
+    try:
+        argv = shlex.split(cleaned)
+    except ValueError:
+        argv = cleaned.split()
+    argv = [a for a in argv if a]
+    if not argv:
+        return None
+    return name, argv, needs_term
+
+
+def re_desktop_exec(exec_line: str) -> str:
+    import re
+
+    return re.sub(r"%[fFuUdDnNickvm]", "", exec_line).strip()
+
+
+def _desktop_matches(path: Path, needle: str, parsed_name: str) -> bool:
+    key = needle.lower().strip()
+    if not key:
+        return False
+    dashed = key.replace(" ", "-")
+    compact = key.replace(" ", "")
+    stem = path.stem.lower()
+    aliases = {
+        stem,
+        stem.removeprefix("picosoul-"),
+        parsed_name.lower(),
+        parsed_name.lower().replace(" ", "-"),
+        parsed_name.lower().replace(" ", ""),
+    }
+    return key in aliases or dashed in aliases or compact in aliases
+
+
+def _launch_from_desktop(name: str, extra: list[str]) -> ToolResult | None:
+    needle = (name or "").strip()
+    if not needle:
+        return None
+    for folder in _desktop_dirs():
+        if not folder.is_dir():
+            continue
+        try:
+            files = sorted(folder.glob("*.desktop"))
+        except OSError:
+            continue
+        for desk in files:
+            parsed = _parse_desktop(desk)
+            if parsed is None:
+                continue
+            disp, argv, needs_term = parsed
+            if not _desktop_matches(desk, needle, disp):
+                continue
+            cmd = [*argv, *extra]
+            if needs_term:
+                term = which("picosoul-xterm") or which("xterm")
+                if not term:
+                    continue
+                cmd = [term, "-e", *cmd]
+            return _popen(cmd, label=disp)
+    return None
+
+
+_GUI_SHELL_BINS = frozenset(
+    {
+        "brave",
+        "brave-browser",
+        "firefox",
+        "firefox-esr",
+        "picosurf",
+        "pico-surf",
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "libreoffice",
+        "soffice",
+        "lowriter",
+        "localc",
+        "loimpress",
+        "vlc",
+        "mpv",
+        "pcmanfm",
+        "evince",
+        "eog",
+        "xdg-open",
+        "picosoul-settings",
+        "picosoul-xterm",
+        "xterm",
+        "picosoul-setup-llm",
+        "picosoul-setup-defaults",
+        "picosoul-remove-apps",
+        "picosoul-cloud",
+    }
+)
+
+
+def maybe_launch_gui_shell(command: str) -> ToolResult | None:
+    """If bash is just starting a GUI app, launch it detached instead of waiting."""
+    import shlex
+
+    raw = (command or "").strip()
+    if not raw or any(tok in raw for tok in ("|", "&", ";", ">", "<", "`", "$(", "\n")):
+        return None
+    try:
+        argv = shlex.split(raw)
+    except ValueError:
+        return None
+    if not argv:
+        return None
+    if argv[0] in {"env", "nohup"}:
+        argv = argv[1:]
+        while argv and "=" in argv[0] and not argv[0].startswith("-"):
+            argv = argv[1:]
+    if argv and argv[0] == "picosoul-quiet":
+        argv = argv[1:]
+    if not argv:
+        return None
+    base = Path(argv[0]).name.lower()
+    if base not in _GUI_SHELL_BINS and not (
+        shutil.which(base) and base.endswith(("-browser",))
+    ):
+        # Still allow friendly names the agent might pass through the shell
+        if base not in _FRIENDLY and base not in _TUI and base not in _BROWSER_ALIASES:
+            return None
+    return launch_linux_app(base, argv[1:])
+
+
 def _popen(cmd: list[str], *, label: str, message: str | None = None) -> ToolResult:
     try:
-        subprocess.Popen(cmd, shell=False)
+        from osagent.gui_spawn import popen_gui
+
+        popen_gui(cmd)
     except OSError as exc:
         return ToolResult(ok=False, message=f"Failed to launch {label}: {exc}")
     return ToolResult(
         ok=True,
-        message=message or f"Launched {label}",
-        data={"cmd": cmd, "resolved": cmd[0]},
+        message=message or f"Launched {label} (detached from this terminal).",
+        data={"cmd": cmd, "resolved": cmd[0], "detached": True},
     )
