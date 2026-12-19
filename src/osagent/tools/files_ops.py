@@ -380,7 +380,9 @@ def _open_with(args: dict) -> ToolResult:
 
         return launch_windows_app(app, [str(path)])
     try:
-        subprocess.Popen([app, str(path)])
+        from osagent.gui_spawn import popen_gui
+
+        popen_gui([app, str(path)])
     except Exception as exc:  # noqa: BLE001
         return ToolResult(ok=False, message=str(exc))
     return ToolResult(ok=True, message=f"Opened {path.name} with {app}")
