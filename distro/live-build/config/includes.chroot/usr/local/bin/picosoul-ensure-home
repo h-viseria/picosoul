@@ -38,7 +38,7 @@ if [ ! -f "$H/.config/pcmanfm/default/pcmanfm.conf" ] || \
 [config]
 bm_open_method=0
 su_cmd=gksu %s
-terminal=xterm
+terminal=picosoul-xterm
 
 [volume]
 mount_on_startup=0
