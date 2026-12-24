@@ -551,7 +551,7 @@ def set_voice(payload: dict[str, Any]) -> dict[str, Any]:
             "ok": True,
             "message": (
                 f"Voice set to local Moonshine ({local_model}). "
-                "Cloud keys were kept. Say stop audio, then start audio."
+                "Cloud keys were kept. Stop listening, then start again (Win+V)."
             ),
             "path": str(_config_local()),
         }
@@ -619,7 +619,7 @@ def set_voice(payload: dict[str, Any]) -> dict[str, Any]:
         "ok": True,
         "message": (
             f"Voice set to cloud ({preset_id} / {model}). "
-            "Other provider keys were kept. Say stop audio, then start audio."
+            "Other provider keys were kept. Stop listening, then start again (Win+V)."
         ),
         "path": str(_config_local()),
     }
