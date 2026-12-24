@@ -1,4 +1,4 @@
-"""Optional speech-to-text (Vosk) — talk instead of type."""
+"""Optional speech-to-text (Moonshine local or cloud STT) — talk instead of type."""
 
 from __future__ import annotations
 
