@@ -19,6 +19,7 @@ from osagent.settings.core import (
     set_default_app,
     set_llm,
     set_telegram,
+    set_voice,
     set_wallpaper,
 )
 
@@ -27,7 +28,7 @@ SERVER_INFO = {"name": "picosoul-settings", "version": "1.0.0"}
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "settings_get",
-        "description": "Get PicoSoul settings snapshot (LLM, default apps, desktop).",
+        "description": "Get PicoSoul settings snapshot (LLM, Voice, default apps, desktop).",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -51,6 +52,27 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "integer",
                     "description": "Shared context window in tokens (4096–131072)",
                 },
+            },
+            "required": ["provider"],
+        },
+    },
+    {
+        "name": "settings_set_voice",
+        "description": (
+            "Configure Voice STT. provider=local|cloud. "
+            "Local Moonshine model=tiny_streaming|small_streaming|medium_streaming. "
+            "Cloud preset=groq|openrouter|gemini|custom + api_key. "
+            "Keys are kept per cloud preset when switching."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "provider": {"type": "string"},
+                "preset": {"type": "string"},
+                "local_model": {"type": "string"},
+                "api_key": {"type": "string"},
+                "base_url": {"type": "string"},
+                "model": {"type": "string"},
             },
             "required": ["provider"],
         },
@@ -142,6 +164,8 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "snapshot": get_snapshot(reveal_secrets=False)}
     if name == "settings_set_llm":
         return set_llm(arguments)
+    if name == "settings_set_voice":
+        return set_voice(arguments)
     if name == "settings_set_default_app":
         return set_default_app(
             str(arguments.get("category") or ""),
