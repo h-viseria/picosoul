@@ -2,3 +2,6 @@
 # Win+D = minimize all / show desktop (toggle)
 key "Super+d"		icesh -e "showdesktop"
 key "Super+D"		icesh -e "showdesktop"
+# Win+V = start/stop voice listening
+key "Super+v"		/usr/local/bin/picosoul-voice-toggle
+key "Super+V"		/usr/local/bin/picosoul-voice-toggle
