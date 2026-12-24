@@ -61,6 +61,10 @@ else
     >"$ICE/prefoverride"
 fi
 
+if [ -f /etc/skel/.icewm/keys ]; then
+  cp -f /etc/skel/.icewm/keys "$ICE/keys"
+fi
+
 # Point startup at the system script
 printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/picosoul-icewm-startup "$@"' \
   >"$ICE/startup"
