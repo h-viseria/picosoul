@@ -82,6 +82,56 @@ LLM_CLOUD_PRESETS: list[dict[str, str]] = [
     },
 ]
 
+VOICE_LOCAL_PRESETS: list[dict[str, str]] = [
+    {
+        "id": "tiny_streaming",
+        "label": "Moonshine Tiny (fastest, weaker PCs)",
+    },
+    {
+        "id": "small_streaming",
+        "label": "Moonshine Small (recommended)",
+    },
+    {
+        "id": "medium_streaming",
+        "label": "Moonshine Medium (most accurate, more RAM)",
+    },
+]
+
+VOICE_CLOUD_PRESETS: list[dict[str, str]] = [
+    {
+        "id": "groq",
+        "label": "Groq",
+        "protocol": "openai",
+        "base_url": "https://api.groq.com/openai/v1",
+        "model": "whisper-large-v3-turbo",
+        "api_key_env": "GROQ_API_KEY",
+    },
+    {
+        "id": "openrouter",
+        "label": "OpenRouter",
+        "protocol": "openai",
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "openai/whisper-1",
+        "api_key_env": "OPENROUTER_API_KEY",
+    },
+    {
+        "id": "gemini",
+        "label": "Google Gemini",
+        "protocol": "gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "model": "gemini-transcribe-1",
+        "api_key_env": "GEMINI_API_KEY",
+    },
+    {
+        "id": "custom",
+        "label": "Custom OpenAI-compatible",
+        "protocol": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "model": "whisper-1",
+        "api_key_env": "OPENAI_API_KEY",
+    },
+]
+
 # Native Anthropic Messages API (not OpenAI-compatible)
 LLM_ANTHROPIC_PRESETS: list[dict[str, str]] = [
     {
@@ -206,6 +256,7 @@ def get_snapshot(*, reveal_secrets: bool = False) -> dict[str, Any]:
             "cloud_presets": LLM_CLOUD_PRESETS,
             "anthropic_presets": LLM_ANTHROPIC_PRESETS,
         },
+        "voice": _voice_snapshot(cfg, reveal_secrets=reveal_secrets),
         "defaults": {"categories": categories, "path": str(_state() / "default_apps.json")},
         "desktop": {
             "wallpaper": str(wall) if wall.is_file() else (str(stock) if stock.is_file() else ""),
@@ -281,19 +332,22 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
                     key = existing
             except Exception:
                 pass
-        text = (
-            "# Written by PicoSoul Settings\n"
-            "[llm]\n"
-            'provider = "api"\n'
-            f"context_size = {context_size}\n"
-            "\n"
-            "[llm.api]\n"
-            f'base_url = "{base}"\n'
-            f'model = "{model}"\n'
-            f'api_key = "{key}"\n'
-            'api_key_env = "OPENAI_API_KEY"\n'
+        from osagent.settings.overlay import merge_overlay
+
+        merge_overlay(
+            {
+                "llm": {
+                    "provider": "api",
+                    "context_size": context_size,
+                    "api": {
+                        "base_url": base,
+                        "model": model,
+                        "api_key": key,
+                        "api_key_env": "OPENAI_API_KEY",
+                    },
+                }
+            }
         )
-        out.write_text(text, encoding="utf-8")
         return {
             "ok": True,
             "message": (
@@ -329,24 +383,23 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
                 "ok": False,
                 "message": "Need an Anthropic API key (console.anthropic.com).",
             }
-        # Escape quotes in key/model for TOML strings
-        def _tq(s: str) -> str:
-            return s.replace("\\", "\\\\").replace('"', '\\"')
+        from osagent.settings.overlay import merge_overlay
 
-        text = (
-            "# Written by PicoSoul Settings\n"
-            "[llm]\n"
-            'provider = "anthropic"\n'
-            f"context_size = {context_size}\n"
-            "\n"
-            "[llm.anthropic]\n"
-            f'base_url = "{_tq(base.rstrip("/"))}"\n'
-            f'model = "{_tq(model)}"\n'
-            f'api_key = "{_tq(key)}"\n'
-            'api_key_env = "ANTHROPIC_API_KEY"\n'
-            'api_version = "2023-06-01"\n'
+        merge_overlay(
+            {
+                "llm": {
+                    "provider": "anthropic",
+                    "context_size": context_size,
+                    "anthropic": {
+                        "base_url": base.rstrip("/"),
+                        "model": model,
+                        "api_key": key,
+                        "api_key_env": "ANTHROPIC_API_KEY",
+                        "api_version": "2023-06-01",
+                    },
+                }
+            }
         )
-        out.write_text(text, encoding="utf-8")
         return {
             "ok": True,
             "message": (
@@ -364,23 +417,26 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
     file_name = str(payload.get("file") or preset["file"])
     url = str(payload.get("download_url") or preset["url"])
     path = models / file_name
-    text = (
-        "# Written by PicoSoul Settings\n"
-        "[llm]\n"
-        'provider = "local"\n'
-        f"context_size = {context_size}\n"
-        "\n"
-        "[llm.local]\n"
-        f'model_name = "{name}"\n'
-        f'model_path = "{path.as_posix()}"\n'
-        f'download_url = "{url}"\n'
-        "download_on_missing = true\n"
-        f'extra_args = "-c {context_size} -ngl 0 -t 2"\n'
-        'host = "127.0.0.1"\n'
-        "port = 8080\n"
-        "native_tools = false\n"
+    from osagent.settings.overlay import merge_overlay
+
+    merge_overlay(
+        {
+            "llm": {
+                "provider": "local",
+                "context_size": context_size,
+                "local": {
+                    "model_name": name,
+                    "model_path": path.as_posix(),
+                    "download_url": url,
+                    "download_on_missing": True,
+                    "extra_args": f"-c {context_size} -ngl 0 -t 2",
+                    "host": "127.0.0.1",
+                    "port": 8080,
+                    "native_tools": False,
+                },
+            }
+        }
     )
-    out.write_text(text, encoding="utf-8")
     return {
         "ok": True,
         "message": (
@@ -391,6 +447,181 @@ def set_llm(payload: dict[str, Any]) -> dict[str, Any]:
         "model_path": str(path),
         "file_present": path.is_file(),
         "context_size": context_size,
+    }
+
+
+def _voice_snapshot(cfg: Any, *, reveal_secrets: bool = False) -> dict[str, Any]:
+    voice = cfg.voice
+    keys_out: dict[str, Any] = {}
+    for preset in VOICE_CLOUD_PRESETS:
+        pid = preset["id"]
+        raw = str((voice.keys or {}).get(pid) or "").strip()
+        if not raw and (voice.cloud.preset or "") == pid:
+            raw = str(voice.cloud.api_key or "").strip()
+        keys_out[pid] = {
+            "api_key": raw if reveal_secrets else _mask_secret(raw),
+            "api_key_set": bool(raw),
+        }
+    active_key = voice.resolve_cloud_key()
+    return {
+        "enabled": bool(voice.enabled),
+        "provider": voice.provider or "local",
+        "local_engine": voice.local_engine or "moonshine",
+        "local_model": voice.local_model or "small_streaming",
+        "sample_rate": voice.sample_rate,
+        "cloud": {
+            "preset": voice.cloud.preset,
+            "protocol": voice.cloud.protocol,
+            "base_url": voice.cloud.base_url,
+            "model": voice.cloud.model,
+            "language": voice.cloud.language,
+            "api_key": active_key if reveal_secrets else _mask_secret(active_key),
+            "api_key_set": bool(active_key),
+            "api_key_env": voice.cloud.api_key_env,
+        },
+        "keys": keys_out,
+        "local_presets": VOICE_LOCAL_PRESETS,
+        "cloud_presets": VOICE_CLOUD_PRESETS,
+    }
+
+
+def _keep_secret(incoming: str, existing: str) -> str:
+    text = (incoming or "").strip()
+    if not text or "…" in text or text.startswith("••••"):
+        return (existing or "").strip()
+    return text
+
+
+def set_voice(payload: dict[str, Any]) -> dict[str, Any]:
+    """Save Voice STT settings. Cloud keys are kept per preset."""
+    from osagent.config import load_config
+    from osagent.settings.overlay import load_overlay, merge_overlay
+
+    provider = str(payload.get("provider") or "local").strip().lower()
+    if provider in {"api", "cloud"}:
+        provider = "cloud"
+    else:
+        provider = "local"
+
+    cfg = load_config()
+    overlay = load_overlay()
+    existing_voice = overlay.get("voice") if isinstance(overlay.get("voice"), dict) else {}
+    existing_keys = {}
+    if isinstance(existing_voice.get("keys"), dict):
+        existing_keys = {
+            str(k).strip().lower(): str(v)
+            for k, v in existing_voice["keys"].items()
+            if str(k).strip()
+        }
+    # Also keep keys already loaded from merged config
+    for k, v in (cfg.voice.keys or {}).items():
+        existing_keys.setdefault(str(k).strip().lower(), str(v))
+    if cfg.voice.cloud.api_key.strip():
+        existing_keys.setdefault(cfg.voice.cloud.preset, cfg.voice.cloud.api_key.strip())
+
+    local_model = str(
+        payload.get("local_model") or cfg.voice.local_model or "small_streaming"
+    ).strip().lower()
+    if local_model not in {p["id"] for p in VOICE_LOCAL_PRESETS}:
+        local_model = "small_streaming"
+
+    if provider == "local":
+        merge_overlay(
+            {
+                "voice": {
+                    "enabled": True,
+                    "provider": "local",
+                    "local_engine": "moonshine",
+                    "local_model": local_model,
+                    "sample_rate": int(cfg.voice.sample_rate or 16000),
+                    "keys": existing_keys,
+                    "cloud": {
+                        "preset": cfg.voice.cloud.preset,
+                        "protocol": cfg.voice.cloud.protocol,
+                        "base_url": cfg.voice.cloud.base_url,
+                        "model": cfg.voice.cloud.model,
+                        "api_key": cfg.voice.cloud.api_key,
+                        "api_key_env": cfg.voice.cloud.api_key_env,
+                        "language": cfg.voice.cloud.language or "en",
+                    },
+                }
+            }
+        )
+        return {
+            "ok": True,
+            "message": (
+                f"Voice set to local Moonshine ({local_model}). "
+                "Cloud keys were kept. Say stop audio, then start audio."
+            ),
+            "path": str(_config_local()),
+        }
+
+    preset_id = str(payload.get("preset") or "groq").strip().lower() or "groq"
+    preset = next((p for p in VOICE_CLOUD_PRESETS if p["id"] == preset_id), None)
+    protocol = str(payload.get("protocol") or (preset or {}).get("protocol") or "openai")
+    protocol = protocol.strip().lower() or "openai"
+    base = str(payload.get("base_url") or "").strip()
+    model = str(payload.get("model") or "").strip()
+    env_name = str((preset or {}).get("api_key_env") or "OPENAI_API_KEY")
+    if preset and preset_id != "custom":
+        base = base or preset["base_url"]
+        model = model or preset["model"]
+        protocol = preset["protocol"]
+    if not base or not model:
+        return {"ok": False, "message": "Need base URL and model for cloud voice."}
+
+    incoming_key = str(payload.get("api_key") or "")
+    stored = existing_keys.get(preset_id, "")
+    if not stored and cfg.voice.cloud.preset == preset_id:
+        stored = cfg.voice.cloud.api_key
+    key = _keep_secret(incoming_key, stored)
+    if not key:
+        # Allow env-only setups, but tell the user if nothing is available
+        env_key = ""
+        try:
+            import os
+
+            env_key = os.environ.get(env_name, "").strip()
+            if not env_key and preset_id == "gemini":
+                env_key = os.environ.get("GOOGLE_API_KEY", "").strip()
+        except Exception:
+            env_key = ""
+        if not env_key:
+            return {
+                "ok": False,
+                "message": f"Need an API key for {preset_id} voice (or set {env_name}).",
+            }
+    if key:
+        existing_keys[preset_id] = key
+
+    merge_overlay(
+        {
+            "voice": {
+                "enabled": True,
+                "provider": "cloud",
+                "local_engine": cfg.voice.local_engine or "moonshine",
+                "local_model": local_model,
+                "sample_rate": int(cfg.voice.sample_rate or 16000),
+                "keys": existing_keys,
+                "cloud": {
+                    "preset": preset_id,
+                    "protocol": protocol,
+                    "base_url": base.rstrip("/"),
+                    "model": model,
+                    "api_key": key,
+                    "api_key_env": env_name,
+                    "language": str(payload.get("language") or cfg.voice.cloud.language or "en"),
+                },
+            }
+        }
+    )
+    return {
+        "ok": True,
+        "message": (
+            f"Voice set to cloud ({preset_id} / {model}). "
+            "Other provider keys were kept. Say stop audio, then start audio."
+        ),
+        "path": str(_config_local()),
     }
 
 
