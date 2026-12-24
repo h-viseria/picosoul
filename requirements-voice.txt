@@ -1,3 +1,5 @@
 # Optional speech-to-text (install into the same venv as OS Agent)
-vosk>=0.3.44
+moonshine-voice>=0.1.5
 sounddevice>=0.4.6
+# Fallback if Moonshine cannot load
+vosk>=0.3.44
