@@ -22,6 +22,9 @@ chmod +x "$USER_HOME/.icewm/startup"
 if [ -f /etc/skel/.icewm/preferences ]; then
   cp -f /etc/skel/.icewm/preferences "$USER_HOME/.icewm/preferences"
 fi
+if [ -f /etc/skel/.icewm/keys ]; then
+  cp -f /etc/skel/.icewm/keys "$USER_HOME/.icewm/keys"
+fi
 if [ -f /etc/skel/.config/pcmanfm/default/desktop-items-0.conf ]; then
   cp -f /etc/skel/.config/pcmanfm/default/desktop-items-0.conf \
     "$USER_HOME/.config/pcmanfm/default/desktop-items-0.conf"
