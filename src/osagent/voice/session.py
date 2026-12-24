@@ -32,7 +32,7 @@ class VoiceSession:
     Background mic → speech-to-text.
 
     While running, completed phrases are passed to on_utterance(text).
-    Type (or say) 'stop audio' to stop.
+    Type (or say) 'stop audio', or press Win+V, to stop.
     """
 
     def __init__(
@@ -179,14 +179,13 @@ class VoiceSession:
             self._listen_vosk(cfg)
 
     def _listen_moonshine(self, cfg: Any) -> None:
-        from osagent.voice.moonshine_local import run_moonshine
+        from osagent.voice.moonshine_local import moonshine_ready, run_moonshine
 
-        print(
-            f"[voice] local Moonshine ({cfg.local_model}) — "
-            "listening… (type or say 'stop audio' to stop)"
-        )
+        model_name = cfg.local_model or "small_streaming"
+        if not moonshine_ready(model_name):
+            print(f"[voice] preparing Moonshine ({model_name})…")
         run_moonshine(
-            model_name=cfg.local_model or "small_streaming",
+            model_name=model_name,
             device=cfg.device,
             stop_flag=self._stop.is_set,
             on_line=self._emit,
@@ -218,7 +217,7 @@ class VoiceSession:
         preset = cfg.cloud.preset or "cloud"
         print(
             f"[voice] cloud STT ({preset} / {cfg.cloud.model}) — "
-            "listening… (type or say 'stop audio' to stop)"
+            "listening… (Win+V or say 'stop audio' to stop)"
         )
 
         def _on_pcm(pcm: bytes) -> None:
@@ -287,7 +286,7 @@ class VoiceSession:
             kwargs["device"] = cfg.device
 
         with sd.RawInputStream(**kwargs):
-            print("[voice] Vosk fallback listening… (type or say 'stop audio' to stop)")
+            print("[voice] Vosk fallback listening… (Win+V or say 'stop audio' to stop)")
             while not self._stop.is_set():
                 try:
                     data = audio_q.get(timeout=0.25)
