@@ -1,4 +1,4 @@
-"""Vosk microphone session: start audio / stop audio."""
+"""Microphone session: local Moonshine or cloud STT. start audio / stop audio."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def is_stop_audio_command(text: str) -> bool:
 
 class VoiceSession:
     """
-    Background mic → Vosk STT.
+    Background mic → speech-to-text.
 
     While running, completed phrases are passed to on_utterance(text).
     Type (or say) 'stop audio' to stop.
@@ -145,10 +145,101 @@ class VoiceSession:
         finally:
             self._running = False
 
+    def _voice_cfg(self):
+        from osagent.config import load_config
+
+        cfg = load_config().voice
+        if self.model_path:
+            cfg.model_path = self.model_path
+        if self.model_url:
+            cfg.model_url = self.model_url
+        if self.sample_rate:
+            cfg.sample_rate = self.sample_rate
+        if self.device is not None:
+            cfg.device = self.device
+        return cfg
+
     def _listen_loop(self) -> None:
         from osagent.voice.deps import ensure_voice_libs
 
         ensure_voice_libs(progress=print)
+        cfg = self._voice_cfg()
+        provider = (cfg.provider or "local").strip().lower()
+        if provider in {"cloud", "api"}:
+            self._listen_cloud(cfg)
+            return
+        engine = (cfg.local_engine or "moonshine").strip().lower()
+        if engine == "vosk":
+            self._listen_vosk(cfg)
+            return
+        try:
+            self._listen_moonshine(cfg)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[voice] Moonshine unavailable ({exc}); falling back to Vosk.")
+            self._listen_vosk(cfg)
+
+    def _listen_moonshine(self, cfg: Any) -> None:
+        from osagent.voice.moonshine_local import run_moonshine
+
+        print(
+            f"[voice] local Moonshine ({cfg.local_model}) — "
+            "listening… (type or say 'stop audio' to stop)"
+        )
+        run_moonshine(
+            model_name=cfg.local_model or "small_streaming",
+            device=cfg.device,
+            stop_flag=self._stop.is_set,
+            on_line=self._emit,
+            on_progress=print,
+        )
+
+    def _listen_cloud(self, cfg: Any) -> None:
+        from osagent.voice.capture import listen_utterances
+        from osagent.voice.cloud_stt import transcribe_wav
+        from osagent.voice.wavutil import pcm16_to_wav
+
+        try:
+            import sounddevice as sd  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError(
+                "Microphone library missing (sounddevice).\n"
+                "  Run:  picosoul-fix-voice\n"
+                f"  Detail: {exc}"
+            ) from exc
+        try:
+            sd.query_devices()
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(
+                "Microphone backend failed (PortAudio / PipeWire).\n"
+                "  sudo apt-get install -y libportaudio2\n"
+                f"  Detail: {exc}"
+            ) from exc
+
+        preset = cfg.cloud.preset or "cloud"
+        print(
+            f"[voice] cloud STT ({preset} / {cfg.cloud.model}) — "
+            "listening… (type or say 'stop audio' to stop)"
+        )
+
+        def _on_pcm(pcm: bytes) -> None:
+            if self._stop.is_set():
+                return
+            try:
+                wav = pcm16_to_wav(pcm, sample_rate=cfg.sample_rate)
+                text = transcribe_wav(wav, cfg)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[voice] cloud STT failed: {exc}")
+                return
+            self._emit(text)
+
+        listen_utterances(
+            sample_rate=cfg.sample_rate,
+            device=cfg.device,
+            stop_flag=self._stop.is_set,
+            on_wav_pcm=_on_pcm,
+        )
+
+    def _listen_vosk(self, cfg: Any) -> None:
         try:
             import sounddevice as sd  # type: ignore
             from vosk import KaldiRecognizer, Model  # type: ignore
@@ -158,10 +249,9 @@ class VoiceSession:
                 "  Run:  picosoul-fix-voice\n"
                 "  Or: sudo apt-get install -y libportaudio2 python3-pip\n"
                 "       python3 -m pip install --target /var/lib/picosoul/vendor "
-                "vosk sounddevice\n"
+                "moonshine-voice sounddevice\n"
                 f"  Detail: {exc}"
             ) from exc
-        # PortAudio missing → sounddevice imports but open() fails with cryptic OSError
         try:
             sd.query_devices()
         except Exception as exc:  # noqa: BLE001
@@ -174,9 +264,9 @@ class VoiceSession:
 
         from osagent.voice.models import ensure_vosk_model
 
-        model_dir = ensure_vosk_model(self.model_path, url=self.model_url)
+        model_dir = ensure_vosk_model(cfg.model_path, url=cfg.model_url)
         model = Model(str(model_dir))
-        rec = KaldiRecognizer(model, self.sample_rate)
+        rec = KaldiRecognizer(model, cfg.sample_rate)
         rec.SetWords(False)
 
         audio_q: queue.Queue[bytes | None] = queue.Queue()
@@ -187,17 +277,17 @@ class VoiceSession:
             audio_q.put(bytes(indata))
 
         kwargs: dict[str, Any] = {
-            "samplerate": self.sample_rate,
+            "samplerate": cfg.sample_rate,
             "blocksize": self.blocksize,
             "dtype": "int16",
             "channels": 1,
             "callback": _callback,
         }
-        if self.device is not None:
-            kwargs["device"] = self.device
+        if cfg.device is not None:
+            kwargs["device"] = cfg.device
 
         with sd.RawInputStream(**kwargs):
-            print("[voice] listening… (type or say 'stop audio' to stop)")
+            print("[voice] Vosk fallback listening… (type or say 'stop audio' to stop)")
             while not self._stop.is_set():
                 try:
                     data = audio_q.get(timeout=0.25)
@@ -211,12 +301,9 @@ class VoiceSession:
                     except json.JSONDecodeError:
                         continue
                     self._emit(str(payload.get("text") or ""))
-                # partial results ignored — wait for final phrase
 
-            # flush trailing audio
             try:
                 payload = json.loads(rec.FinalResult())
-                # Don't re-handle stop after we already shut down from speech
                 if not self._stop.is_set():
                     self._emit(str(payload.get("text") or ""))
             except Exception:
