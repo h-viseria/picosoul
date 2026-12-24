@@ -11,11 +11,21 @@ if command -v apt-get >/dev/null 2>&1; then
     || sudo apt-get install -y libportaudio2 python3-pip
 fi
 
-python3 -m pip install --upgrade --target "$VENDOR" vosk sounddevice
+python3 -m pip install --upgrade --target "$VENDOR" moonshine-voice sounddevice vosk
 export PYTHONPATH="$VENDOR${PYTHONPATH:+:$PYTHONPATH}"
 python3 - <<'PY'
-import sounddevice, vosk
-print("OK: vosk", getattr(vosk, "__version__", "?"), "+ sounddevice importable")
+import sounddevice
+print("OK: sounddevice importable")
+try:
+    import moonshine_voice
+    print("OK: moonshine-voice", getattr(moonshine_voice, "__version__", "?"))
+except Exception as exc:
+    print("WARN: moonshine-voice not importable:", exc)
+try:
+    import vosk
+    print("OK: vosk fallback", getattr(vosk, "__version__", "?"))
+except Exception as exc:
+    print("WARN: vosk fallback not importable:", exc)
 print("Devices:", len(sounddevice.query_devices()))
 PY
 
