@@ -1,0 +1,44 @@
+#!/bin/sh
+# Toggle PicoSoul voice listening (IceWM Win+V).
+# Talks to the already-running agent; does not start a second agent.
+export LANG="${LANG:-C.UTF-8}"
+export LC_ALL="${LC_ALL:-C.UTF-8}"
+export PYTHONIOENCODING=utf-8
+export PICOSOUL_STATE_DIR="${PICOSOUL_STATE_DIR:-/var/lib/picosoul}"
+export PICOSOUL_PAYLOAD_MOUNT="${PICOSOUL_PAYLOAD_MOUNT:-/run/picosoul/payload}"
+
+ROOT="${PICOSOUL_PAYLOAD_MOUNT}/opt/picosoul"
+STATE_VENDOR="${PICOSOUL_STATE_DIR}/vendor"
+mkdir -p "$STATE_VENDOR" 2>/dev/null || true
+
+if [ -d "$ROOT/src/osagent" ]; then
+  export PYTHONPATH="${STATE_VENDOR}:${ROOT}/vendor:${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
+fi
+
+_notify() {
+  msg="$1"
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send "PicoSoul Voice" "$msg" >/dev/null 2>&1 || true
+    return
+  fi
+  if command -v picosoul-xterm >/dev/null 2>&1; then
+    picosoul-xterm -T "PicoSoul Voice" -geometry 60x8+80+80 -e sh -c "printf '%s\n' \"\$1\"; sleep 3" sh "$msg" >/dev/null 2>&1 &
+    return
+  fi
+  if command -v xterm >/dev/null 2>&1; then
+    xterm -T "PicoSoul Voice" -geometry 60x8+80+80 -e sh -c "printf '%s\n' \"\$1\"; sleep 3" sh "$msg" >/dev/null 2>&1 &
+  fi
+}
+
+if ! command -v python3 >/dev/null 2>&1; then
+  _notify "python3 is missing."
+  exit 1
+fi
+
+out="$(python3 -m osagent --voice-toggle 2>&1)"
+status=$?
+if [ "$status" -ne 0 ]; then
+  _notify "${out:-Could not toggle voice. Open the PicoSoul agent window first.}"
+  exit "$status"
+fi
+exit 0
