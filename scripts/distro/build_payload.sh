@@ -111,14 +111,15 @@ else
     'httpx>=0.27.0' \
     'tomli>=2.0.1; python_version < "3.11"' \
     '# Voice / "start audio" (needs ISO package libportaudio2 for PortAudio)' \
-    'vosk>=0.3.44' \
+    'moonshine-voice>=0.1.5' \
     'sounddevice>=0.4.6' \
+    'vosk>=0.3.44' \
     >"$STAGE/requirements.txt"
 fi
 cat "$STAGE/requirements.txt"
 # NOTE: do not use [= inside grep char class — POSIX treats [= as equivalence class
-if ! grep -qiE '^[[:space:]]*vosk([><=!]|[[:space:]]|$)' "$STAGE/requirements.txt"; then
-  log "ERROR: requirements must list vosk (voice / start audio)"
+if ! grep -qiE '^[[:space:]]*moonshine-voice([><=!]|[[:space:]]|$)' "$STAGE/requirements.txt"; then
+  log "ERROR: requirements must list moonshine-voice (voice / start audio)"
   exit 1
 fi
 if ! grep -qiE '^[[:space:]]*sounddevice([><=!]|[[:space:]]|$)' "$STAGE/requirements.txt"; then
@@ -144,6 +145,9 @@ printf '%s\n' \
   '' \
   '[voice]' \
   'enabled = true' \
+  'provider = "local"' \
+  'local_engine = "moonshine"' \
+  'local_model = "small_streaming"' \
   'model_path = "/var/lib/picosoul/models/vosk-model-small-en-us-0.15"' \
   'model_url = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"' \
   >"$STAGE/config/config.local.toml"
@@ -196,21 +200,19 @@ fi
 export PYTHONPATH="$STAGE/vendor:$STAGE/src"
 # Smoke with the same interpreter that built the wheels
 "$BUILD_VENV/bin/python" -c "import httpx, osagent; print('smoke OK', httpx.__version__)"
-# Voice: vosk imports cleanly; sounddevice needs libportaudio2 at import time
-# (ISO ships it; CI may not). Verify packages are present without requiring PA.
-# Do NOT import sounddevice here: it initializes PortAudio and fails in CI
-# (no PulseAudio). Packaging presence + vosk import is enough for the payload.
+# Voice: moonshine-voice + sounddevice. Do NOT import sounddevice here:
+# it initializes PortAudio and fails in CI (no PulseAudio).
 "$BUILD_VENV/bin/python" - <<'PY'
 import importlib.util
 
-for name in ("vosk", "sounddevice"):
+for name in ("moonshine_voice", "sounddevice"):
     spec = importlib.util.find_spec(name)
     if spec is None:
         raise SystemExit(f"missing module on PYTHONPATH: {name}")
     print(f"found {name}: {getattr(spec, 'origin', spec)}")
 
-import vosk
-print("voice OK", getattr(vosk, "__version__", "?"), "+ sounddevice packaged")
+import moonshine_voice
+print("voice OK moonshine", getattr(moonshine_voice, "__version__", "?"), "+ sounddevice packaged")
 PY
 unset PYTHONPATH
 
