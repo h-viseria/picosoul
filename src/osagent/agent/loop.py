@@ -73,7 +73,7 @@ _ROUTING_WINDOWS = """Routing hints (Windows):
 - reset/restore volume → windows.volume.reset
 - tell/show battery|uptime|disk|brightness|volume → matching status tool
 - system info / about this PC / hardware / my specs → windows.system.hardware_report
-- CLI only: 'start audio' / 'stop audio' for Vosk (not a tool)
+- CLI only: Win+V or 'start audio' / 'stop audio' for voice (not a tool)
 - live facts / prices / news / "what is the current…" → web.fetch (LLM answers from page text). Never curl/grep.
 - open site in browser → web.open; browser search UI → web.search
 - desktop app → app.launch (detached; logs stay off this terminal); recent docs → files.open_recent
