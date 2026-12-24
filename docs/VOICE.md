@@ -19,9 +19,9 @@ Settings → **Voice** chooses local vs cloud. Each cloud provider keeps its own
 
 ## Use
 
-Type or say: `start audio` / `stop audio`
+Press **Win+V** to start or stop listening. You can also type or say: `start audio` / `stop audio`
 
-First local start may download the Moonshine model. After changing Voice settings: `stop audio`, then `start audio`.
+The agent loads Moonshine at startup. The first boot may download the model; after that, Win+V starts listening immediately. After changing Voice settings: stop listening, then start again (Win+V twice, or `stop audio` / `start audio`).
 
 ## After a full rebuild
 
