@@ -149,7 +149,7 @@ class VoiceCloudConfig:
 
 @dataclass
 class VoiceConfig:
-    # Feature available; still requires typed "start audio"
+    # Feature available; start with Win+V or typed "start audio"
     enabled: bool = True
     # local = on-device Moonshine; cloud = BYOK STT
     provider: str = "local"
