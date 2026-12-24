@@ -137,9 +137,24 @@ class FirstRunConfig:
 
 
 @dataclass
+class VoiceCloudConfig:
+    preset: str = "groq"  # groq | openrouter | gemini | custom
+    protocol: str = "openai"  # openai | gemini
+    base_url: str = "https://api.groq.com/openai/v1"
+    model: str = "whisper-large-v3-turbo"
+    api_key: str = ""
+    api_key_env: str = "GROQ_API_KEY"
+    language: str = "en"
+
+
+@dataclass
 class VoiceConfig:
     # Feature available; still requires typed "start audio"
     enabled: bool = True
+    # local = on-device Moonshine; cloud = BYOK STT
+    provider: str = "local"
+    local_engine: str = "moonshine"  # moonshine | vosk (fallback)
+    local_model: str = "small_streaming"
     model_path: str = "models/vosk-model-small-en-us-0.15"
     model_url: str = (
         "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
@@ -147,6 +162,38 @@ class VoiceConfig:
     sample_rate: int = 16000
     # None = system default mic
     device: int | None = None
+    cloud: VoiceCloudConfig = field(default_factory=VoiceCloudConfig)
+    # Per-preset keys so switching Groq ↔ OpenRouter ↔ Gemini keeps each secret
+    keys: dict[str, str] = field(default_factory=dict)
+
+    def resolve_cloud_key(self, preset: str | None = None) -> str:
+        name = (preset or self.cloud.preset or "custom").strip().lower() or "custom"
+        stored = str(self.keys.get(name) or "").strip()
+        if stored:
+            return stored
+        if (self.cloud.preset or "").strip().lower() == name:
+            direct = (self.cloud.api_key or "").strip()
+            if direct:
+                return direct
+        env_name = (self.cloud.api_key_env or "").strip()
+        if env_name:
+            found = os.environ.get(env_name, "").strip()
+            if found:
+                return found
+        fallbacks = {
+            "groq": "GROQ_API_KEY",
+            "openrouter": "OPENROUTER_API_KEY",
+            "gemini": "GEMINI_API_KEY",
+            "custom": "OPENAI_API_KEY",
+        }
+        extra = fallbacks.get(name, "")
+        if extra:
+            found = os.environ.get(extra, "").strip()
+            if found:
+                return found
+        if name == "gemini":
+            return os.environ.get("GOOGLE_API_KEY", "").strip()
+        return ""
 
 
 @dataclass
@@ -270,12 +317,41 @@ def load_config(explicit: Path | None = None) -> AppConfig:
         device = None
     else:
         device = int(device_raw)
+    cloud_raw = voice_raw.get("cloud") or {}
+    default_cloud = VoiceCloudConfig()
+    keys_raw = voice_raw.get("keys") or {}
+    keys: dict[str, str] = {}
+    if isinstance(keys_raw, dict):
+        keys = {str(k).strip().lower(): str(v) for k, v in keys_raw.items() if str(k).strip()}
+    cloud = VoiceCloudConfig(
+        preset=str(cloud_raw.get("preset", default_cloud.preset)).strip().lower()
+        or default_cloud.preset,
+        protocol=str(cloud_raw.get("protocol", default_cloud.protocol)).strip().lower()
+        or default_cloud.protocol,
+        base_url=str(cloud_raw.get("base_url", default_cloud.base_url)).rstrip("/"),
+        model=str(cloud_raw.get("model", default_cloud.model)),
+        api_key=str(cloud_raw.get("api_key", "")),
+        api_key_env=str(cloud_raw.get("api_key_env", default_cloud.api_key_env)),
+        language=str(cloud_raw.get("language", default_cloud.language) or "en"),
+    )
     voice = VoiceConfig(
         enabled=bool(voice_raw.get("enabled", default_voice.enabled)),
+        provider=str(voice_raw.get("provider", default_voice.provider)).strip().lower()
+        or default_voice.provider,
+        local_engine=str(
+            voice_raw.get("local_engine", default_voice.local_engine)
+        ).strip().lower()
+        or default_voice.local_engine,
+        local_model=str(
+            voice_raw.get("local_model", default_voice.local_model)
+        ).strip().lower()
+        or default_voice.local_model,
         model_path=str(voice_raw.get("model_path", default_voice.model_path)),
         model_url=str(voice_raw.get("model_url", default_voice.model_url)),
         sample_rate=int(voice_raw.get("sample_rate", default_voice.sample_rate)),
         device=device,
+        cloud=cloud,
+        keys=keys,
     )
     fr_raw = data.get("first_run") or {}
     default_fr = FirstRunConfig()
