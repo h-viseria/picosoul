@@ -97,6 +97,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="CMD",
         help="Cloud (Google Drive session): open|login|logout|status",
     )
+    p.add_argument(
+        "--voice-toggle",
+        action="store_true",
+        help="Toggle voice listening on the running agent (Win+V)",
+    )
     return p.parse_args(argv)
 
 
@@ -105,6 +110,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.version:
         print(f"osagent {__version__}")
         return 0
+    if args.voice_toggle:
+        from osagent.voice.control import request_toggle
+
+        return request_toggle()
 
     # Backspace / arrows / history for every interactive prompt in this process
     try:
@@ -341,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             "Type a command (or 'quit'). "
             "Intent actions work without an LLM. "
-            "Voice: 'start audio' / 'stop audio' "
+            "Voice: Win+V or 'start audio' / 'stop audio' "
             "(Moonshine local or cloud STT; apt: libportaudio2)."
         )
         agent_lock = threading.Lock()
@@ -354,6 +363,20 @@ def main(argv: list[str] | None = None) -> int:
                 sample_rate=cfg.voice.sample_rate,
                 device=cfg.voice.device,
             )
+            provider_name = (cfg.voice.provider or "local").strip().lower()
+            engine = (cfg.voice.local_engine or "moonshine").strip().lower()
+            if provider_name not in {"cloud", "api"} and engine != "vosk":
+                try:
+                    from osagent.voice.moonshine_local import start_moonshine_preload
+
+                    print("[voice] loading Moonshine in the background…")
+                    start_moonshine_preload(
+                        model_name=cfg.voice.local_model or "small_streaming",
+                        device=cfg.voice.device,
+                        on_progress=print,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[voice] Moonshine preload skipped ({exc})")
 
         def _activate_llm_now(*, interactive: bool = True) -> str:
             """Download/configure model and hot-swap provider on the agent."""
@@ -471,10 +494,61 @@ def main(argv: list[str] | None = None) -> int:
             _run_utterance(text, source="voice")
 
         def _on_voice_stopped() -> None:
-            print("[voice] stopped — type 'start audio' to listen again")
+            print("[voice] stopped — Win+V or type 'start audio' to listen again")
 
         def _on_voice_error(exc: BaseException) -> None:
             print(f"[voice] failed: {exc}", file=sys.stderr)
+
+        voice_ctl_lock = threading.Lock()
+
+        def _start_listening() -> str:
+            if voice is None or not cfg.voice.enabled:
+                raise RuntimeError(
+                    "Voice disabled. Set [voice] enabled=true and install "
+                    "requirements-voice.txt (moonshine-voice, sounddevice)."
+                )
+            if voice.running:
+                return "already listening"
+            voice.start(
+                _on_voice_utterance,
+                on_stopped=_on_voice_stopped,
+                on_error=_on_voice_error,
+            )
+            print(
+                "Audio started. Speak commands; Win+V or say "
+                "'stop audio' when done."
+            )
+            return "listening"
+
+        def _stop_listening() -> str:
+            if voice is None or not voice.running:
+                return "not running"
+            voice.stop()
+            return "stopped"
+
+        def _voice_command(cmd: str) -> str:
+            with voice_ctl_lock:
+                if cmd == "status":
+                    return "ok listening" if voice is not None and voice.running else "ok idle"
+                if cmd == "start":
+                    return "ok " + _start_listening()
+                if cmd == "stop":
+                    return "ok " + _stop_listening()
+                if voice is not None and voice.running:
+                    return "ok " + _stop_listening()
+                return "ok " + _start_listening()
+
+        control = None
+        try:
+            from osagent.voice.control import ensure_desktop_hotkey, start_control_server
+
+            control = start_control_server(_voice_command)
+            try:
+                ensure_desktop_hotkey()
+            except Exception:
+                pass
+        except Exception as exc:  # noqa: BLE001
+            print(f"[voice] Win+V control not started ({exc})", file=sys.stderr)
 
         try:
             while True:
@@ -493,40 +567,41 @@ def main(argv: list[str] | None = None) -> int:
                     continue
 
                 if is_start_audio_command(line):
-                    if voice is None or not cfg.voice.enabled:
-                        print(
-                            "Voice disabled. Set [voice] enabled=true and install "
-                            "requirements-voice.txt (moonshine-voice, sounddevice)."
-                        )
-                        continue
-                    if voice.running:
-                        print("Already listening. Type 'stop audio' to stop.")
-                        continue
                     try:
-                        voice.start(
-                            _on_voice_utterance,
-                            on_stopped=_on_voice_stopped,
-                            on_error=_on_voice_error,
-                        )
-                        print(
-                            "Audio started. Speak commands; type or say "
-                            "'stop audio' when done."
-                        )
+                        with voice_ctl_lock:
+                            if voice is not None and voice.running:
+                                print("Already listening. Win+V or type 'stop audio' to stop.")
+                            else:
+                                _start_listening()
                     except Exception as exc:  # noqa: BLE001
                         print(f"Could not start audio: {exc}", file=sys.stderr)
                     continue
 
                 if is_stop_audio_command(line):
-                    if voice is None or not voice.running:
-                        print("Audio is not running.")
-                        continue
-                    voice.stop()
+                    with voice_ctl_lock:
+                        if voice is None or not voice.running:
+                            print("Audio is not running.")
+                        else:
+                            _stop_listening()
                     continue
 
                 _run_utterance(line, source="text")
         finally:
+            if control is not None:
+                try:
+                    from osagent.voice.control import stop_control_server
+
+                    stop_control_server()
+                except Exception:
+                    pass
             if voice is not None and voice.running:
                 voice.stop()
+            try:
+                from osagent.voice.moonshine_local import close_moonshine
+
+                close_moonshine()
+            except Exception:
+                pass
             if telegram is not None:
                 try:
                     telegram.stop()
