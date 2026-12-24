@@ -307,6 +307,29 @@ def build_tools() -> list[Tool]:
             handler=_settings_set_llm,
         ),
         Tool(
+            id="settings.set_voice",
+            description=(
+                "Configure Voice STT. provider=local|cloud. "
+                "Local Moonshine local_model=tiny_streaming|small_streaming|medium_streaming. "
+                "Cloud preset=groq|openrouter|gemini|custom + api_key. "
+                "Keys are retained per cloud preset when switching."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "provider": {"type": "string"},
+                    "preset": {"type": "string"},
+                    "local_model": {"type": "string"},
+                    "api_key": {"type": "string"},
+                    "base_url": {"type": "string"},
+                    "model": {"type": "string"},
+                },
+                "required": ["provider"],
+            },
+            confirm=ConfirmLevel.NONE,
+            handler=_settings_set_voice,
+        ),
+        Tool(
             id="settings.set_wallpaper",
             description="Set desktop wallpaper path, or solid_only=true for brand blue.",
             parameters={
@@ -433,6 +456,13 @@ def _settings_set_llm(args: dict) -> ToolResult:
     from osagent.settings.core import set_llm
 
     r = set_llm(args)
+    return ToolResult(ok=bool(r.get("ok")), message=str(r.get("message") or ""), data=r)
+
+
+def _settings_set_voice(args: dict) -> ToolResult:
+    from osagent.settings.core import set_voice
+
+    r = set_voice(args)
     return ToolResult(ok=bool(r.get("ok")), message=str(r.get("message") or ""), data=r)
 
 
