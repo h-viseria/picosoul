@@ -342,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
             "Type a command (or 'quit'). "
             "Intent actions work without an LLM. "
             "Voice: 'start audio' / 'stop audio' "
-            "(payload: vosk+sounddevice; apt: libportaudio2)."
+            "(Moonshine local or cloud STT; apt: libportaudio2)."
         )
         agent_lock = threading.Lock()
         voice: VoiceSession | None = None
@@ -496,7 +496,7 @@ def main(argv: list[str] | None = None) -> int:
                     if voice is None or not cfg.voice.enabled:
                         print(
                             "Voice disabled. Set [voice] enabled=true and install "
-                            "requirements-voice.txt (vosk, sounddevice)."
+                            "requirements-voice.txt (moonshine-voice, sounddevice)."
                         )
                         continue
                     if voice.running:
