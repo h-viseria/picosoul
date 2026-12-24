@@ -10,7 +10,7 @@ from typing import Any
 
 from osagent.paths import project_root, writable_state_dir
 
-_VOICE_PKGS = ("vosk", "sounddevice")
+_VOICE_PKGS = ("moonshine-voice", "sounddevice", "vosk")
 
 
 def voice_vendor_dir() -> Path:
@@ -104,6 +104,15 @@ def _apt_install(packages: list[str]) -> tuple[bool, str]:
 def voice_libs_available() -> bool:
     try:
         import sounddevice  # noqa: F401
+    except ImportError:
+        return False
+    try:
+        import moonshine_voice  # noqa: F401
+
+        return True
+    except ImportError:
+        pass
+    try:
         import vosk  # noqa: F401
 
         return True
@@ -215,7 +224,7 @@ def _ensure_portaudio(*, progress: Any = None) -> str | None:
 
 def ensure_voice_libs(*, progress: Any = print) -> None:
     """
-    Make vosk + sounddevice importable.
+    Make Moonshine (or Vosk fallback) + sounddevice importable.
 
     Order:
       1) payload vendor (baked into squashfs)
@@ -238,7 +247,7 @@ def ensure_voice_libs(*, progress: Any = print) -> None:
 
     if progress:
         progress(
-            "[voice] vosk/sounddevice not in payload vendor — "
+            "[voice] moonshine-voice/sounddevice not in payload vendor — "
             f"installing into {vend} (needs network)…"
         )
 
@@ -250,7 +259,7 @@ def ensure_voice_libs(*, progress: Any = print) -> None:
             "  Fix on PicoSoul:\n"
             "    sudo apt-get install -y libportaudio2 python3-pip\n"
             "    picosoul-fix-voice\n"
-            "  Or rebuild/update the payload (requirements-payload includes vosk).\n"
+            "  Or rebuild/update the payload (requirements-payload includes moonshine-voice).\n"
             "  Then: start audio"
         )
 
@@ -258,13 +267,13 @@ def ensure_voice_libs(*, progress: Any = print) -> None:
     _prepend_sys_path(vend)
     if not ok or not voice_libs_available():
         raise RuntimeError(
-            "Voice libraries missing (vosk / sounddevice).\n"
+            "Voice libraries missing (moonshine-voice / sounddevice).\n"
             "  Tried auto-install into persistence vendor and failed.\n"
             f"  Detail: {detail}\n"
             "  Manual fix:\n"
             "    sudo apt-get install -y libportaudio2 python3-pip\n"
             "    picosoul-fix-voice\n"
-            f"    # or: python3 -m pip install --target {vend} vosk sounddevice\n"
+            f"    # or: python3 -m pip install --target {vend} moonshine-voice sounddevice\n"
             "  Then restart the agent and type: start audio"
         )
 
