@@ -18,6 +18,7 @@
       </div>
       <nav>
         <button type="button" class="nav-item active" data-section="llm">LLM</button>
+        <button type="button" class="nav-item" data-section="voice">Voice</button>
         <button type="button" class="nav-item" data-section="apps">Default apps</button>
         <button type="button" class="nav-item" data-section="desktop">Desktop</button>
         <button type="button" class="nav-item" data-section="telegram">Telegram</button>
@@ -91,6 +92,46 @@
             <p class="hint">Uses the Anthropic Messages API (console.anthropic.com), not OpenAI-compatible endpoints.</p>
           </div>
           <button type="button" class="btn primary" id="llm-save">Save LLM</button>
+        </div>
+      </section>
+
+      <section id="sec-voice" class="panel">
+        <p class="lead">Speech-to-text for <code>start audio</code>. Local Moonshine works offline. Cloud uses your own API key.</p>
+        <div class="card">
+          <label class="field">
+            <span>Mode</span>
+            <select id="voice-provider">
+              <option value="local">Local (Moonshine)</option>
+              <option value="cloud">Cloud (BYOK)</option>
+            </select>
+          </label>
+          <div id="voice-local-fields">
+            <label class="field">
+              <span>Moonshine model</span>
+              <select id="voice-local-preset"></select>
+            </label>
+            <p class="hint">First start may download the model into persistence. Small is the default for weaker PCs.</p>
+          </div>
+          <div id="voice-cloud-fields" class="hidden">
+            <label class="field">
+              <span>Provider</span>
+              <select id="voice-cloud-preset"></select>
+            </label>
+            <label class="field">
+              <span>API key</span>
+              <input id="voice-api-key" type="password" autocomplete="off" placeholder="Paste key" />
+            </label>
+            <label class="field">
+              <span>Base URL</span>
+              <input id="voice-base-url" type="text" />
+            </label>
+            <label class="field">
+              <span>Model id</span>
+              <input id="voice-model" type="text" />
+            </label>
+            <p class="hint">Each cloud provider keeps its own key. Switching Groq ↔ OpenRouter ↔ Gemini, or cloud ↔ local, does not erase a previously saved key. Leave the key blank to keep the stored one.</p>
+          </div>
+          <button type="button" class="btn primary" id="voice-save">Save Voice</button>
         </div>
       </section>
 
