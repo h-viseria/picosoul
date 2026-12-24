@@ -24,6 +24,7 @@ function showSection(id) {
   if (btn) btn.classList.add("active");
   const titles = {
     llm: "LLM",
+    voice: "Voice",
     apps: "Default apps",
     desktop: "Desktop",
     telegram: "Telegram",
@@ -104,6 +105,58 @@ function toggleLlmFields() {
   $("#llm-local-fields").classList.toggle("hidden", mode !== "local");
   $("#llm-api-fields").classList.toggle("hidden", mode !== "api");
   $("#llm-anthropic-fields").classList.toggle("hidden", mode !== "anthropic");
+}
+
+function fillVoice(s) {
+  const voice = s.voice || {};
+  const prov = (voice.provider || "local").toLowerCase();
+  $("#voice-provider").value = prov === "cloud" || prov === "api" ? "cloud" : "local";
+
+  const localSel = $("#voice-local-preset");
+  localSel.innerHTML = "";
+  (voice.local_presets || []).forEach((p) => {
+    const o = document.createElement("option");
+    o.value = p.id;
+    o.textContent = p.label;
+    localSel.appendChild(o);
+  });
+  if (voice.local_model) localSel.value = voice.local_model;
+
+  const cloudSel = $("#voice-cloud-preset");
+  cloudSel.innerHTML = "";
+  (voice.cloud_presets || []).forEach((p) => {
+    const o = document.createElement("option");
+    o.value = p.id;
+    o.textContent = p.label;
+    cloudSel.appendChild(o);
+  });
+  const cloud = voice.cloud || {};
+  if (cloud.preset) cloudSel.value = cloud.preset;
+  $("#voice-base-url").value = cloud.base_url || "";
+  $("#voice-model").value = cloud.model || "";
+  $("#voice-api-key").value = "";
+  updateVoiceKeyPlaceholder();
+  toggleVoiceFields();
+}
+
+function currentVoiceKeyInfo() {
+  const voice = (snapshot && snapshot.voice) || {};
+  const preset = $("#voice-cloud-preset").value || "custom";
+  const keys = voice.keys || {};
+  return keys[preset] || {};
+}
+
+function updateVoiceKeyPlaceholder() {
+  const info = currentVoiceKeyInfo();
+  $("#voice-api-key").placeholder = info.api_key_set
+    ? "Key set (" + (info.api_key || "••••") + ") — leave blank to keep"
+    : "Paste key";
+}
+
+function toggleVoiceFields() {
+  const mode = $("#voice-provider").value;
+  $("#voice-local-fields").classList.toggle("hidden", mode !== "local");
+  $("#voice-cloud-fields").classList.toggle("hidden", mode !== "cloud");
 }
 
 function fillApps(s) {
@@ -210,6 +263,7 @@ function fillCloud(s) {
 async function reload() {
   snapshot = await api("/api/snapshot");
   fillLlm(snapshot);
+  fillVoice(snapshot);
   fillApps(snapshot);
   fillDesktop(snapshot);
   fillTelegram(snapshot);
@@ -223,6 +277,42 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 });
 
 $("#llm-provider").addEventListener("change", toggleLlmFields);
+$("#voice-provider").addEventListener("change", toggleVoiceFields);
+$("#voice-cloud-preset").addEventListener("change", () => {
+  const id = $("#voice-cloud-preset").value;
+  const p = (((snapshot || {}).voice || {}).cloud_presets || []).find((x) => x.id === id);
+  if (p && id !== "custom") {
+    $("#voice-base-url").value = p.base_url;
+    $("#voice-model").value = p.model;
+  }
+  $("#voice-api-key").value = "";
+  updateVoiceKeyPlaceholder();
+});
+
+$("#voice-save").addEventListener("click", async () => {
+  const provider = $("#voice-provider").value;
+  const body = { provider };
+  if (provider === "cloud") {
+    body.preset = $("#voice-cloud-preset").value;
+    body.api_key = $("#voice-api-key").value;
+    body.base_url = $("#voice-base-url").value;
+    body.model = $("#voice-model").value;
+  } else {
+    body.local_model = $("#voice-local-preset").value;
+  }
+  setStatus("Saving Voice…");
+  try {
+    const r = await api("/api/voice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    setStatus(r.message || "Saved", r.ok ? "ok" : "err");
+    await reload();
+  } catch (e) {
+    setStatus(String(e.message || e), "err");
+  }
+});
 $("#llm-cloud-preset").addEventListener("change", () => {
   const id = $("#llm-cloud-preset").value;
   const p = (snapshot.llm.cloud_presets || []).find((x) => x.id === id);
