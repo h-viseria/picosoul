@@ -347,7 +347,7 @@ class Agent:
                     assistant_note=f"TOOL {tool_id} {json.dumps(intent.args)}",
                 )
             # Known desktop intent but no tool on this OS — never fall through to LLM
-            if intent.tool_id.startswith(("windows.", "linux.")):
+            if intent.tool_id.startswith(("windows.", "linux.", "app.")):
                 self._learn_utterance = None
                 msg = (
                     f"No tool available for “{intent.label}” "
