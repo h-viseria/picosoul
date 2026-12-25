@@ -151,6 +151,7 @@ chmod +x /usr/local/bin/picosoul-sync-desktop-icons 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-fix-icewm 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-xsession 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-icewm-startup 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-gui 2>/dev/null || true
 chmod +x /usr/local/bin/picosoul-sync-session 2>/dev/null || true
 # Skel Desktop launchers (LLM setup, Default apps)
 chmod +x /etc/skel/Desktop/*.desktop 2>/dev/null || true
