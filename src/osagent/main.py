@@ -102,6 +102,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Toggle voice listening on the running agent (Win+V)",
     )
+    p.add_argument(
+        "--gui",
+        action="store_true",
+        help="Minimal Tkinter search-bar UI (skips first-run, updates, default apps)",
+    )
     return p.parse_args(argv)
 
 
@@ -114,6 +119,10 @@ def main(argv: list[str] | None = None) -> int:
         from osagent.voice.control import request_toggle
 
         return request_toggle()
+
+    gui = bool(args.gui)
+    if gui:
+        args.skip_first_run = True
 
     # Backspace / arrows / history for every interactive prompt in this process
     try:
@@ -146,9 +155,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {tool.id}  [{tool.confirm.value}]  {tool.description}")
         return 0
 
-    print(f"osagent {__version__} | {platform_summary()}")
-    print(f"platform catalog: {host.value}")
-    print(f"llm.provider: {cfg.llm.provider}")
+    if not gui:
+        print(f"osagent {__version__} | {platform_summary()}")
+        print(f"platform catalog: {host.value}")
+        print(f"llm.provider: {cfg.llm.provider}")
+
+    if gui:
+        from osagent.first_run import session_ready
+
+        if not session_ready():
+            print(
+                "First-time setup is not finished. Open PicoSoul - advanced.",
+                file=sys.stderr,
+            )
+            return 2
 
     if args.setup_defaults:
         from osagent.defaults_apps import interactive_setup
@@ -246,6 +266,10 @@ def main(argv: list[str] | None = None) -> int:
                 fr=cfg.first_run,
                 force=bool(args.first_run),
             )
+            if host == HostOS.LINUX and not gui:
+                from osagent.first_run import mark_session_ready
+
+                mark_session_ready()
 
     # --once with a deterministic intent: run the tool without starting an LLM
     # (useful for WSL smoke tests before llama-server is wired)
@@ -279,13 +303,14 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     provider: Any = create_provider_flexible(cfg)
-    print(f"llm: {provider.describe()}")
-    if isinstance(provider, DeferredLLMProvider):
-        print(
-            "Intent commands work now (install, find, disk, …). "
-            "LLM chat waits until a model/API is configured "
-            "(Desktop → LLM setup, or type 'download model')."
-        )
+    if not gui:
+        print(f"llm: {provider.describe()}")
+        if isinstance(provider, DeferredLLMProvider):
+            print(
+                "Intent commands work now (install, find, disk, …). "
+                "LLM chat waits until a model/API is configured "
+                "(Desktop → LLM setup, or type 'download model')."
+            )
 
     # Persistent app/device inventory — build on first run, enrich afterward
     if getattr(cfg.agent, "inventory_on_startup", True):
@@ -296,13 +321,15 @@ def main(argv: list[str] | None = None) -> int:
             st = inv.status()
 
             def _inv_progress(msg: str) -> None:
-                print(f"  [inventory] {msg}")
+                if not gui:
+                    print(f"  [inventory] {msg}")
 
             if inv.needs_build():
-                print(
-                    f"Building system inventory in background → {st['path']} "
-                    "(apps, defaults, devices, capabilities)…"
-                )
+                if not gui:
+                    print(
+                        f"Building system inventory in background → {st['path']} "
+                        "(apps, defaults, devices, capabilities)…"
+                    )
                 inv.ensure_built_async(
                     force=True,
                     tool_specs=[
@@ -312,21 +339,24 @@ def main(argv: list[str] | None = None) -> int:
                     on_progress=_inv_progress,
                 )
             elif inv.needs_capabilities():
-                print(
-                    f"inventory: {st.get('apps_count', 0)} apps — "
-                    "caching hardware/app capabilities in background…"
-                )
+                if not gui:
+                    print(
+                        f"inventory: {st.get('apps_count', 0)} apps — "
+                        "caching hardware/app capabilities in background…"
+                    )
                 inv.ensure_built_async(on_progress=_inv_progress)
             else:
                 caps = st.get("capabilities") or {}
-                print(
-                    f"inventory: {st.get('apps_count', 0)} apps, "
-                    f"{caps.get('supported_settings', 0)} hardware settings, "
-                    f"{caps.get('installed_known_apps', 0)} app command profiles "
-                    f"(built {st.get('built_at')}) @ {st['path']}"
-                )
+                if not gui:
+                    print(
+                        f"inventory: {st.get('apps_count', 0)} apps, "
+                        f"{caps.get('supported_settings', 0)} hardware settings, "
+                        f"{caps.get('installed_known_apps', 0)} app command profiles "
+                        f"(built {st.get('built_at')}) @ {st['path']}"
+                    )
         except Exception as exc:  # noqa: BLE001
-            print(f"inventory: unavailable ({exc})")
+            if not gui:
+                print(f"inventory: unavailable ({exc})")
 
     agent = Agent(cfg, provider, tools, host.value)
 
@@ -336,7 +366,8 @@ def main(argv: list[str] | None = None) -> int:
 
         start_helper_watchdog(interval_sec=40.0)
     except Exception as exc:  # noqa: BLE001
-        print(f"helper-watchdog: not started ({exc})")
+        if not gui:
+            print(f"helper-watchdog: not started ({exc})")
 
     try:
         if args.once is not None:
@@ -347,12 +378,32 @@ def main(argv: list[str] | None = None) -> int:
             print("Interactive mode disabled (agent.interactive = false).")
             return 0
 
-        print(
-            "Type a command (or 'quit'). "
-            "Intent actions work without an LLM. "
-            "Voice: Win+V or 'start audio' / 'stop audio' "
-            "(Moonshine local or cloud STT; apt: libportaudio2)."
-        )
+        from osagent.agent_lock import acquire_agent_lock, release_agent_lock
+
+        if not acquire_agent_lock():
+            msg = "PicoSoul is already running. Close it, or use the open window."
+            if gui:
+                try:
+                    import tkinter as tk
+                    from tkinter import messagebox
+
+                    _r = tk.Tk()
+                    _r.withdraw()
+                    messagebox.showinfo("PicoSoul", msg)
+                    _r.destroy()
+                except Exception:
+                    print(msg, file=sys.stderr)
+            else:
+                print(msg)
+            return 1
+
+        if not gui:
+            print(
+                "Type a command (or 'quit'). "
+                "Intent actions work without an LLM. "
+                "Voice: Win+V or 'start audio' / 'stop audio' "
+                "(Moonshine local or cloud STT; apt: libportaudio2)."
+            )
         agent_lock = threading.Lock()
         voice: VoiceSession | None = None
         telegram = None
@@ -369,14 +420,16 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     from osagent.voice.moonshine_local import start_moonshine_preload
 
-                    print("[voice] loading Moonshine in the background…")
+                    if not gui:
+                        print("[voice] loading Moonshine in the background…")
                     start_moonshine_preload(
                         model_name=cfg.voice.local_model or "small_streaming",
                         device=cfg.voice.device,
-                        on_progress=print,
+                        on_progress=(print if not gui else (lambda _m: None)),
                     )
                 except Exception as exc:  # noqa: BLE001
-                    print(f"[voice] Moonshine preload skipped ({exc})")
+                    if not gui:
+                        print(f"[voice] Moonshine preload skipped ({exc})")
 
         def _activate_llm_now(*, interactive: bool = True) -> str:
             """Download/configure model and hot-swap provider on the agent."""
@@ -408,6 +461,16 @@ def main(argv: list[str] | None = None) -> int:
             agent.provider = provider
             return f"LLM ready: {provider.describe()}"
 
+        gui_bar: list[Any] = []
+
+        def _ui_utterance(text: str) -> None:
+            if gui_bar:
+                gui_bar[0].display_utterance(text)
+
+        def _ui_reply(text: str) -> None:
+            if gui_bar:
+                gui_bar[0].display_reply(text)
+
         # Optional Telegram DM channel (Settings → Telegram)
         try:
             from osagent.telegram_channel import (
@@ -417,6 +480,8 @@ def main(argv: list[str] | None = None) -> int:
             )
 
             def _telegram_handle(text: str) -> str:
+                if gui:
+                    _ui_utterance(text)
                 tg_cfg = load_telegram_config()
                 prev_ask = agent._confirm_ask
                 agent._confirm_ask = make_telegram_ask(
@@ -434,35 +499,38 @@ def main(argv: list[str] | None = None) -> int:
                             "enable model",
                         }:
                             # Non-interactive: don't block on TTY prompts from Telegram
-                            return _activate_llm_now(interactive=False)
-                        return agent.handle_user(text)
+                            reply = _activate_llm_now(interactive=False)
+                        else:
+                            reply = agent.handle_user(text)
                 finally:
                     agent._confirm_ask = prev_ask
+                if gui:
+                    _ui_reply(reply)
+                return reply
 
             telegram = TelegramBridge(
                 on_message=_telegram_handle,
-                on_log=lambda m: print(f"  [{m}]", flush=True),
+                on_log=(lambda m: None) if gui else (lambda m: print(f"  [{m}]", flush=True)),
             )
             if telegram.start():
-                print(
-                    "Telegram: listening for allowlisted DMs "
-                    "(toggle in Settings → Telegram)."
-                )
+                if not gui:
+                    print(
+                        "Telegram: listening for allowlisted DMs "
+                        "(toggle in Settings → Telegram)."
+                    )
             else:
                 tg0 = load_telegram_config()
-                if tg0.enabled:
+                if tg0.enabled and not gui:
                     print(
                         "Telegram: enabled but not ready "
                         "(token + allow_from required) — check Settings."
                     )
         except Exception as exc:  # noqa: BLE001
-            print(f"Telegram: not started ({exc})")
+            if not gui:
+                print(f"Telegram: not started ({exc})")
             telegram = None
 
-        def _run_utterance(text: str, *, source: str) -> None:
-            prefix = f"[{source}] " if source else ""
-            if source == "voice":
-                print(f"\n{prefix}{text}")
+        def _handle_text(text: str, *, interactive_llm: bool = True) -> str:
             low = text.strip().lower()
             if low in {
                 "download model",
@@ -472,18 +540,17 @@ def main(argv: list[str] | None = None) -> int:
                 "enable llm",
                 "enable model",
             }:
-                try:
-                    with agent_lock:
-                        reply = _activate_llm_now()
-                    print(reply)
-                except Exception as exc:  # noqa: BLE001
-                    print(f"Error: {exc}", file=sys.stderr)
-                if source == "voice" and voice and voice.running:
-                    print("> ", end="", flush=True)
-                return
-            try:
                 with agent_lock:
-                    reply = agent.handle_user(text)
+                    return _activate_llm_now(interactive=interactive_llm)
+            with agent_lock:
+                return agent.handle_user(text)
+
+        def _run_utterance(text: str, *, source: str) -> None:
+            prefix = f"[{source}] " if source else ""
+            if source == "voice":
+                print(f"\n{prefix}{text}")
+            try:
+                reply = _handle_text(text, interactive_llm=True)
                 print(reply)
             except Exception as exc:  # noqa: BLE001
                 print(f"Error: {exc}", file=sys.stderr)
@@ -491,13 +558,25 @@ def main(argv: list[str] | None = None) -> int:
                 print("> ", end="", flush=True)
 
         def _on_voice_utterance(text: str) -> None:
+            if gui:
+                if gui_bar:
+                    gui_bar[0].post(text, "voice")
+                return
             _run_utterance(text, source="voice")
 
         def _on_voice_stopped() -> None:
-            print("[voice] stopped — Win+V or type 'start audio' to listen again")
+            msg = "[voice] stopped — Win+V or type 'start audio' to listen again"
+            if gui:
+                _ui_reply(msg)
+            else:
+                print(msg)
 
         def _on_voice_error(exc: BaseException) -> None:
-            print(f"[voice] failed: {exc}", file=sys.stderr)
+            msg = f"[voice] failed: {exc}"
+            if gui:
+                _ui_reply(msg)
+            else:
+                print(msg, file=sys.stderr)
 
         voice_ctl_lock = threading.Lock()
 
@@ -514,10 +593,11 @@ def main(argv: list[str] | None = None) -> int:
                 on_stopped=_on_voice_stopped,
                 on_error=_on_voice_error,
             )
-            print(
-                "Audio started. Speak commands; Win+V or say "
-                "'stop audio' when done."
-            )
+            if not gui:
+                print(
+                    "Audio started. Speak commands; Win+V or say "
+                    "'stop audio' when done."
+                )
             return "listening"
 
         def _stop_listening() -> str:
@@ -548,9 +628,49 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 pass
         except Exception as exc:  # noqa: BLE001
-            print(f"[voice] Win+V control not started ({exc})", file=sys.stderr)
+            if not gui:
+                print(f"[voice] Win+V control not started ({exc})", file=sys.stderr)
 
         try:
+            if gui:
+                from osagent.gui_bar import SearchBar
+
+                def _gui_handle(text: str, source: str) -> str | None:
+                    low = text.strip().lower()
+                    if low in {"/tools", "list tools"}:
+                        return "\n".join(f"  {tool.id}" for tool in tools.list_tools())
+                    if is_start_audio_command(text):
+                        try:
+                            with voice_ctl_lock:
+                                if voice is not None and voice.running:
+                                    return "Already listening. Win+V or type 'stop audio' to stop."
+                                _start_listening()
+                            return "Listening.."
+                        except Exception as exc:  # noqa: BLE001
+                            return f"Could not start audio: {exc}"
+                    if is_stop_audio_command(text):
+                        with voice_ctl_lock:
+                            if voice is None or not voice.running:
+                                return "Audio is not running."
+                            _stop_listening()
+                        return "Audio stopped."
+                    try:
+                        return _handle_text(text, interactive_llm=True)
+                    except Exception as exc:  # noqa: BLE001
+                        return f"Error: {exc}"
+
+                try:
+                    bar = SearchBar(
+                        handle_line=_gui_handle,
+                        voice_running=lambda: bool(voice is not None and voice.running),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    print(f"PicoSoul GUI failed to start ({exc}).", file=sys.stderr)
+                    return 1
+                gui_bar.append(bar)
+                bar.run()
+                return 0
+
             while True:
                 try:
                     line = input("> ").strip()
@@ -607,6 +727,10 @@ def main(argv: list[str] | None = None) -> int:
                     telegram.stop()
                 except Exception:
                     pass
+            try:
+                release_agent_lock()
+            except Exception:
+                pass
         return 0
     finally:
         if isinstance(provider, DeferredLLMProvider):
