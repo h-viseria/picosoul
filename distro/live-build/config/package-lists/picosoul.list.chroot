@@ -36,6 +36,7 @@ xserver-xorg-input-evdev
 icewm
 pcmanfm
 xterm
+python3-tk
 dbus-x11
 # Brave/Chromium query battery/display via UPower over D-Bus
 upower
