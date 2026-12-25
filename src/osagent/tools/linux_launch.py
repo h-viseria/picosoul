@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import signal
 import shutil
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -622,4 +624,214 @@ def _popen(cmd: list[str], *, label: str, message: str | None = None) -> ToolRes
         ok=True,
         message=message or f"Launched {label} (detached from this terminal).",
         data={"cmd": cmd, "resolved": cmd[0], "detached": True},
+    )
+
+
+_NEVER_CLOSE = {
+    "systemd",
+    "init",
+    "icewm",
+    "icewm-session",
+    "xorg",
+    "x",
+    "dbus-daemon",
+    "dbus-launch",
+    "pipewire",
+    "wireplumber",
+    "picosoul-agent",
+    "osagent",
+}
+
+_LIBREOFFICE_PROCS = {
+    "soffice.bin",
+    "soffice",
+    "libreoffice",
+    "oosplash",
+    "lowriter",
+    "localc",
+    "loimpress",
+}
+
+
+def _close_keys(target: str, seen: set[str] | None = None) -> tuple[str, set[str]]:
+    raw = (target or "").strip()
+    key = raw.lower().strip()
+    key = _FRIENDLY.get(key, key)
+    seen = set() if seen is None else seen
+    if key in seen:
+        return key, set()
+    seen.add(key)
+    names: set[str] = {key, key.replace(" ", "-"), key.replace(" ", "")}
+    path = Path(raw)
+    if path.name:
+        names.add(path.name.lower())
+        names.add(path.stem.lower())
+
+    if key in _BROWSER_ALIASES:
+        names.update(n.lower() for n in _BROWSER_ALIASES[key])
+        if key in {"brave", "brave browser", "brave-browser"}:
+            names.update({"brave", "brave-browser"})
+        if "firefox" in key:
+            names.update({"firefox", "firefox-esr"})
+        if key in {"browser", "web browser"}:
+            names.update(
+                {
+                    "brave",
+                    "brave-browser",
+                    "picosurf",
+                    "firefox",
+                    "firefox-esr",
+                    "chromium",
+                    "chromium-browser",
+                }
+            )
+    if key in _CRAFT:
+        names.update(n.lower() for n in _CRAFT[key][0])
+    if key in _MEDIA:
+        names.update(n.lower() for n in _MEDIA[key][0])
+    if key in _OFFICE:
+        names.update(n.lower() for n in _OFFICE[key][0])
+        if key != "notepad":
+            names.update(_LIBREOFFICE_PROCS)
+    if key in {"libreoffice", "office"}:
+        names.update(_LIBREOFFICE_PROCS)
+    if key in {"pcmanfm", "files", "file manager", "my files"}:
+        names.add("pcmanfm")
+    if key in {"picosoul-xterm", "xterm", "terminal"}:
+        names.update({"xterm", "picosoul-xterm"})
+    if key in _TUI:
+        names.add(_TUI[key][0].split()[0].lower())
+
+    try:
+        from osagent.defaults_apps import preferred_launch_target
+
+        remapped = preferred_launch_target(key)
+        if remapped and remapped != key:
+            _, extra = _close_keys(remapped, seen)
+            names.update(extra)
+    except Exception:
+        pass
+
+    names = {n for n in names if n and n not in _NEVER_CLOSE}
+    return key, names
+
+
+def _iter_user_procs() -> list[tuple[int, str, str]]:
+    """pid, comm, exe basename for processes we can signal."""
+    out: list[tuple[int, str, str]] = []
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return out
+    my_pid = os.getpid()
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid <= 1 or pid == my_pid:
+            continue
+        try:
+            if uid is not None:
+                st = entry.stat()
+                if st.st_uid != uid:
+                    continue
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            exe = ""
+            try:
+                exe = Path(os.readlink(entry / "exe")).name
+            except OSError:
+                cmdline = (entry / "cmdline").read_bytes().split(b"\0", 1)[0]
+                exe = Path(cmdline.decode("utf-8", errors="replace")).name
+        except (OSError, ValueError):
+            continue
+        out.append((pid, comm, exe))
+    return out
+
+
+def _proc_matches(comm: str, exe: str, names: set[str]) -> bool:
+    tokens = {comm.lower(), exe.lower(), Path(exe).stem.lower(), Path(comm).stem.lower()}
+    tokens.discard("")
+    if tokens & names:
+        return True
+    for token in tokens:
+        for name in names:
+            if len(name) >= 4 and (token.startswith(name) or name.startswith(token)):
+                return True
+    return False
+
+
+def close_linux_app(target: str, *, force: bool = False) -> ToolResult:
+    """Find a running desktop app by the same names as launch, then stop it."""
+    raw = (target or "").strip()
+    if not raw:
+        return ToolResult(ok=False, message="No app name given")
+    low = raw.lower()
+    if low in {"picosoul", "agent", "osagent"} or "picosoul" in low:
+        return ToolResult(ok=False, message="Refusing to close PicoSoul itself.")
+
+    key, names = _close_keys(raw)
+    if not names or key in _NEVER_CLOSE:
+        return ToolResult(ok=False, message=f"Refusing to close {raw}.")
+
+    hits = [
+        (pid, comm or exe)
+        for pid, comm, exe in _iter_user_procs()
+        if _proc_matches(comm, exe, names)
+        and comm.lower() not in _NEVER_CLOSE
+        and exe.lower() not in _NEVER_CLOSE
+    ]
+    # Never signal ourselves or the agent python process
+    safe: list[tuple[int, str]] = []
+    for pid, label in hits:
+        try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(
+                "utf-8", errors="replace"
+            )
+        except OSError:
+            cmdline = ""
+        if "osagent" in cmdline or "picosoul-agent" in cmdline:
+            continue
+        safe.append((pid, label))
+
+    if not safe:
+        return ToolResult(
+            ok=False,
+            message=f"{raw} is not running.",
+            data={"target": raw, "names": sorted(names)},
+        )
+
+    sig = signal.SIGKILL if force else signal.SIGTERM
+    closed: list[int] = []
+    errors: list[str] = []
+    for pid, _label in safe:
+        try:
+            os.kill(pid, sig)
+            closed.append(pid)
+        except OSError as exc:
+            errors.append(f"{pid}: {exc}")
+
+    if not force:
+        time.sleep(0.4)
+        still = []
+        for pid, label in safe:
+            try:
+                os.kill(pid, 0)
+                still.append((pid, label))
+            except OSError:
+                pass
+        if still:
+            for pid, _label in still:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+    label = raw
+    msg = f"Closed {label}."
+    if errors and not closed:
+        return ToolResult(ok=False, message=f"Could not close {label}: {'; '.join(errors)}")
+    return ToolResult(
+        ok=True,
+        message=msg,
+        data={"target": raw, "pids": closed, "force": force},
     )
