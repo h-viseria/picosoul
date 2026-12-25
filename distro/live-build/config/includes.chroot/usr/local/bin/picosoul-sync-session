@@ -18,6 +18,15 @@ printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/picosoul-icewm-startup "$@"' \
   >"$USER_HOME/.icewm/startup"
 chmod +x "$USER_HOME/.icewm/startup"
 
+# Menu launchers (PicoSoul bar + Advanced) — ISO copies win over stale persistence
+mkdir -p "$USER_HOME/.local/share/applications"
+for _desk in picosoul-agent.desktop picosoul-advanced.desktop; do
+  if [ -f "/usr/share/applications/$_desk" ]; then
+    cp -f "/usr/share/applications/$_desk" \
+      "$USER_HOME/.local/share/applications/$_desk" 2>/dev/null || true
+  fi
+done
+
 # Refresh preferences (brand wallpaper path) from skel when present
 if [ -f /etc/skel/.icewm/preferences ]; then
   cp -f /etc/skel/.icewm/preferences "$USER_HOME/.icewm/preferences"
