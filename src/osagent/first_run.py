@@ -2543,3 +2543,71 @@ def run_first_run_setup(
             print("Reminder: without a persistence partition, this setup resets on reboot.")
             print("  sudo picosoul-make-persistence /dev/sdX && sudo reboot")
     print("")
+
+
+_READY_NAME = ".session_ready"
+
+
+def is_picosoul_live() -> bool:
+    """True on the PicoSoul live USB / live-boot session."""
+    return Path("/run/live").exists() or Path("/lib/live/mount/medium").exists()
+
+
+def _ready_marker_paths() -> list[Path]:
+    paths: list[Path] = []
+    for candidate in _state_candidates():
+        paths.append(candidate / _READY_NAME)
+        paths.append(candidate / STATE_NAME)
+    return paths
+
+
+def session_ready() -> bool:
+    """True after first-boot Advanced setup has finished (or legacy first_run.json)."""
+    if not is_picosoul_live() and os.name == "nt":
+        return True
+    if not is_picosoul_live():
+        # Dev Linux: allow GUI without the live first-boot marker.
+        if not Path("/var/lib/picosoul").exists():
+            return True
+    for path in _ready_marker_paths():
+        try:
+            if path.is_file():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def mark_session_ready() -> None:
+    """Record that first-boot Advanced setup completed; later boots may use the bar UI."""
+    state = _load_state()
+    state["complete"] = True
+    try:
+        _save_state(state)
+    except Exception:
+        pass
+    payload = "1\n"
+    written = 0
+    targets: list[Path] = []
+    for candidate in _state_candidates():
+        targets.append(candidate / _READY_NAME)
+    seen: set[str] = set()
+    for path in targets:
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if not _writable_dir(path.parent):
+                continue
+            path.write_text(payload, encoding="utf-8")
+            written += 1
+        except OSError:
+            continue
+    if written == 0:
+        try:
+            fallback = Path.home() / ".config" / "picosoul" / _READY_NAME
+            fallback.parent.mkdir(parents=True, exist_ok=True)
+            fallback.write_text(payload, encoding="utf-8")
+        except OSError:
+            pass
