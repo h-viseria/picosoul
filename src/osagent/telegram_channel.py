@@ -371,8 +371,10 @@ def make_telegram_ask(*, allow_destructive: bool) -> Callable[[str], str]:
     """Confirm callback for ToolRegistry when handling Telegram commands."""
 
     def ask(prompt: str) -> str:
-        low = (prompt or "").lower()
-        if "destructive" in low:
+        raw = prompt or ""
+        low = raw.lower()
+        # [y/N] is the destructive / close confirmation style (default No)
+        if "destructive" in low or "[y/N]" in raw:
             return "y" if allow_destructive else "n"
         # ConfirmLevel.ASK (install etc.) — allow for trusted allowlisted users
         return "y"
