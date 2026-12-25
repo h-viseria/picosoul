@@ -21,10 +21,16 @@ export LC_ALL="${LC_ALL:-C.UTF-8}"
 export PYTHONIOENCODING=utf-8
 mkdir -p "$OSAGENT_MODELS_DIR" "$PICOSOUL_PORTABLE_DIR" "$PICOSOUL_STATE_DIR" 2>/dev/null || true
 
-echo ""
-echo "  PicoSoul"
-echo "  At your service — talk or type what I can do for you."
-echo ""
+_gui=0
+for _a in "$@"; do
+  [ "$_a" = "--gui" ] && _gui=1
+done
+if [ "$_gui" -eq 0 ]; then
+  echo ""
+  echo "  PicoSoul"
+  echo "  At your service — talk or type what I can do for you."
+  echo ""
+fi
 
 # Silence glibc "bad command \`picosoul'" from a corrupted /etc/host.conf
 if command -v picosoul-fix-netconf >/dev/null 2>&1; then
@@ -36,11 +42,13 @@ if command -v picosoul-wifi-unblock >/dev/null 2>&1; then
   picosoul-wifi-unblock >/dev/null 2>&1 || true
 fi
 
-if [ ! -e /run/live/persistence ] && [ ! -d /lib/live/mount/persistence ]; then
-  if [ ! -f /var/lib/picosoul/.persistence_ok ]; then
-    echo "  Note: no persistence partition yet — settings reset on reboot."
-    echo "  Create one when prompted, or: sudo picosoul-make-persistence /dev/sdX"
-    echo ""
+if [ "$_gui" -eq 0 ]; then
+  if [ ! -e /run/live/persistence ] && [ ! -d /lib/live/mount/persistence ]; then
+    if [ ! -f /var/lib/picosoul/.persistence_ok ]; then
+      echo "  Note: no persistence partition yet — settings reset on reboot."
+      echo "  Create one when prompted, or: sudo picosoul-make-persistence /dev/sdX"
+      echo ""
+    fi
   fi
 fi
 
@@ -110,28 +118,40 @@ if [ -f /etc/systemd/system/picosoul-fix-netconf.service ]; then
 fi
 chmod +x /usr/local/bin/picosoul-fix-netconf 2>/dev/null || true
 
-mkdir -p /usr/share/applications /etc/skel/Desktop
+mkdir -p /usr/share/applications /etc/skel/Desktop /usr/local/share/applications
 cat >/usr/share/applications/picosoul-agent.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=PicoSoul
-Comment=At your service — talk or type what I can do for you.
-Exec=env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 -T PicoSoul -geometry 100x32+80+80 -e picosoul-agent
+Comment=Talk, type, or Telegram — search-bar assistant.
+Exec=picosoul-gui
 Terminal=false
 Categories=System;Utility;
 EOF
+cat >/usr/share/applications/picosoul-advanced.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=PicoSoul - advanced
+Comment=First-run setup, Wi-Fi, updates, default apps, and the terminal agent.
+Exec=env LANG=C.UTF-8 LC_ALL=C.UTF-8 picosoul-xterm -T PicoSoul-advanced -geometry 100x32+80+80 -bg #0D47A1 -fg #FFFFFF -e picosoul-agent
+Terminal=false
+Categories=System;Utility;
+EOF
+cp -f /usr/share/applications/picosoul-agent.desktop /usr/local/share/applications/ 2>/dev/null || true
+cp -f /usr/share/applications/picosoul-advanced.desktop /usr/local/share/applications/ 2>/dev/null || true
 rm -f /etc/skel/Desktop/picosoul-agent.desktop 2>/dev/null || true
+chmod +x /usr/local/bin/picosoul-gui 2>/dev/null || true
 
 chmod +x /etc/skel/.icewm/startup 2>/dev/null || true
 mkdir -p /etc/skel/.config/autostart
-# Disable XDG autostart copy — IceWM startup already launches one agent terminal.
+# Disable XDG autostart copy — IceWM startup already launches one agent.
 # A second autostart window races on Wi‑Fi/bootstrap and looks "hung" on the network list.
 cat >/etc/skel/.config/autostart/picosoul-agent.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=PicoSoul
 Comment=Started from IceWM startup instead
-Exec=env LANG=C.UTF-8 LC_ALL=C.UTF-8 xterm -u8 -fa DejaVuSansMono -fs 12 -T PicoSoul -geometry 100x32+80+80 -e picosoul-agent
+Exec=picosoul-gui
 Terminal=false
 Hidden=true
 X-GNOME-Autostart-enabled=false
