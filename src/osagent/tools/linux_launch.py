@@ -640,6 +640,15 @@ _NEVER_CLOSE = {
     "wireplumber",
     "picosoul-agent",
     "osagent",
+    "python",
+    "python3",
+    "python3.11",
+    "python3.12",
+    "bash",
+    "sh",
+    "dash",
+    "llama-server",
+    "llama-cli",
 }
 
 _LIBREOFFICE_PROCS = {
@@ -716,19 +725,20 @@ def _close_keys(target: str, seen: set[str] | None = None) -> tuple[str, set[str
     return key, names
 
 
-def _iter_user_procs() -> list[tuple[int, str, str]]:
-    """pid, comm, exe basename for processes we can signal."""
-    out: list[tuple[int, str, str]] = []
+def _iter_user_procs() -> list[tuple[int, str, str, str]]:
+    """pid, comm, exe basename, cmdline for processes we can signal."""
+    out: list[tuple[int, str, str, str]] = []
     proc = Path("/proc")
     if not proc.is_dir():
         return out
     my_pid = os.getpid()
+    parent_pid = os.getppid() if hasattr(os, "getppid") else -1
     uid = os.getuid() if hasattr(os, "getuid") else None
     for entry in proc.iterdir():
         if not entry.name.isdigit():
             continue
         pid = int(entry.name)
-        if pid <= 1 or pid == my_pid:
+        if pid <= 1 or pid == my_pid or pid == parent_pid:
             continue
         try:
             if uid is not None:
@@ -736,27 +746,69 @@ def _iter_user_procs() -> list[tuple[int, str, str]]:
                 if st.st_uid != uid:
                     continue
             comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            try:
+                cmdline = (
+                    (entry / "cmdline")
+                    .read_bytes()
+                    .replace(b"\0", b" ")
+                    .decode("utf-8", errors="replace")
+                    .strip()
+                )
+            except OSError:
+                cmdline = ""
             exe = ""
             try:
                 exe = Path(os.readlink(entry / "exe")).name
             except OSError:
-                cmdline = (entry / "cmdline").read_bytes().split(b"\0", 1)[0]
-                exe = Path(cmdline.decode("utf-8", errors="replace")).name
+                argv0 = cmdline.split(" ", 1)[0] if cmdline else ""
+                exe = Path(argv0).name
         except (OSError, ValueError):
             continue
-        out.append((pid, comm, exe))
+        out.append((pid, comm, exe, cmdline))
     return out
 
 
-def _proc_matches(comm: str, exe: str, names: set[str]) -> bool:
-    tokens = {comm.lower(), exe.lower(), Path(exe).stem.lower(), Path(comm).stem.lower()}
+def _proc_tokens(comm: str, exe: str, cmdline: str = "") -> set[str]:
+    tokens = {
+        (comm or "").lower(),
+        (exe or "").lower(),
+        Path(exe or "").stem.lower(),
+        Path(comm or "").stem.lower(),
+    }
+    argv0 = (cmdline or "").split(" ", 1)[0]
+    if argv0:
+        tokens.add(Path(argv0).name.lower())
+        tokens.add(Path(argv0).stem.lower())
     tokens.discard("")
+    return tokens
+
+
+def _proc_matches(comm: str, exe: str, names: set[str], cmdline: str = "") -> bool:
+    """Match a process to close-target names without short-prefix false positives."""
+    tokens = _proc_tokens(comm, exe, cmdline)
     if tokens & names:
         return True
     for token in tokens:
         for name in names:
-            if len(name) >= 4 and (token.startswith(name) or name.startswith(token)):
+            if token == name:
                 return True
+            # Wrapper names: brave-browser vs brave
+            if len(name) >= 4 and token.startswith(name):
+                return True
+            # Linux comm is truncated at 15 chars; only then accept a long prefix
+            if len(token) >= 8 and name.startswith(token):
+                return True
+    return False
+
+
+def _protected_close_target(comm: str, exe: str, cmdline: str, names: set[str]) -> bool:
+    """Keep the agent session alive unless the user named that process."""
+    low_cmd = (cmdline or "").lower()
+    if "osagent" in low_cmd or "picosoul-agent" in low_cmd:
+        return True
+    tokens = _proc_tokens(comm, exe, cmdline)
+    if tokens & _NEVER_CLOSE and not (tokens & names):
+        return True
     return False
 
 
@@ -774,22 +826,15 @@ def close_linux_app(target: str, *, force: bool = False) -> ToolResult:
         return ToolResult(ok=False, message=f"Refusing to close {raw}.")
 
     hits = [
-        (pid, comm or exe)
-        for pid, comm, exe in _iter_user_procs()
-        if _proc_matches(comm, exe, names)
-        and comm.lower() not in _NEVER_CLOSE
-        and exe.lower() not in _NEVER_CLOSE
+        (pid, comm or exe, cmdline)
+        for pid, comm, exe, cmdline in _iter_user_procs()
+        if _proc_matches(comm, exe, names, cmdline)
+        and not _protected_close_target(comm, exe, cmdline, names)
     ]
     # Never signal ourselves or the agent python process
     safe: list[tuple[int, str]] = []
-    for pid, label in hits:
-        try:
-            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(
-                "utf-8", errors="replace"
-            )
-        except OSError:
-            cmdline = ""
-        if "osagent" in cmdline or "picosoul-agent" in cmdline:
+    for pid, label, cmdline in hits:
+        if "osagent" in (cmdline or "") or "picosoul-agent" in (cmdline or ""):
             continue
         safe.append((pid, label))
 
