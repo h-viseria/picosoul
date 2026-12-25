@@ -28,6 +28,8 @@ class Tool:
     confirm: ConfirmLevel
     handler: Callable[[dict[str, Any]], ToolResult]
     platforms: tuple[str, ...] = ("windows", "linux")
+    # Optional prompt; {target} is filled from args target/name
+    confirm_prompt: str | None = None
 
     def to_spec_params(self) -> dict[str, Any]:
         return self.parameters
