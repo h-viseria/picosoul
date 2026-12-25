@@ -68,6 +68,7 @@ class SearchBar:
         self._busy = False
         self._placeholder_on = True
         self._hide_job: str | None = None
+        self._placed = False
         self._drag = {"x": 0, "y": 0}
         self._orig_input = builtins.input
         self._orig_stdout = sys.stdout
@@ -77,9 +78,9 @@ class SearchBar:
         root = tk.Tk()
         self.root = root
         root.title("PicoSoul")
-        root.overrideredirect(True)
+        # Normal window: IceWM can raise/lower it, and it can sit behind Brave.
         try:
-            root.wm_attributes("-topmost", True)
+            root.wm_attributes("-topmost", False)
         except tk.TclError:
             pass
         try:
@@ -88,6 +89,7 @@ class SearchBar:
             pass
         root.configure(bg=_BORDER)
         root.resizable(False, False)
+        root.minsize(_WIDTH, _BAR_H + 2)
 
         ui_font = tkfont.Font(family="DejaVu Sans", size=14)
         pane_font = tkfont.Font(family="DejaVu Sans", size=11)
@@ -187,9 +189,14 @@ class SearchBar:
 
     def _place(self, height: int) -> None:
         self.root.update_idletasks()
-        sw = self.root.winfo_screenwidth()
-        x = max(16, (sw - _WIDTH) // 2)
-        self.root.geometry(f"{_WIDTH}x{height}+{x}+56")
+        if not self._placed:
+            sw = self.root.winfo_screenwidth()
+            x = max(16, (sw - _WIDTH) // 2)
+            self.root.geometry(f"{_WIDTH}x{height}+{x}+56")
+            self._placed = True
+            return
+        # Keep the user's dragged position; only change height for the reply pane.
+        self.root.geometry(f"{_WIDTH}x{height}")
 
     def _set_placeholder(self) -> None:
         self._placeholder_on = True
@@ -263,15 +270,23 @@ class SearchBar:
         self._pane.configure(state="disabled")
         self._show_reply(text)
 
-    def _idle_prompt(self) -> None:
+    def _idle_prompt(self, *, grab_focus: bool = False) -> None:
         self._busy = False
         self._entry.configure(state="normal")
         if self._voice_running and self._voice_running():
             self._show_line(PLACEHOLDER, muted=True)
         else:
             self._set_placeholder()
+        if grab_focus:
+            try:
+                self._entry.focus_set()
+            except self._tk.TclError:
+                pass
+
+    def _yield_to_other_windows(self) -> None:
+        """Drop behind the app that was just opened so typing goes there."""
         try:
-            self._entry.focus_set()
+            self.root.lower()
         except self._tk.TclError:
             pass
 
@@ -286,6 +301,10 @@ class SearchBar:
         self._placeholder_on = False
         self._entry.configure(state="normal", fg=_BAR_FG)
         self._entry.delete(0, "end")
+        try:
+            self.root.lift()
+        except self._tk.TclError:
+            pass
         self._entry.focus_set()
 
     def _begin_external(self, text: str, source: str) -> None:
@@ -338,8 +357,9 @@ class SearchBar:
         return None
 
     def _on_focus_out(self, _event: object | None = None) -> None:
+        # Do not steal focus back — that made typing jump between Brave and the bar.
         if not self._busy and not self._ask.waiting and not self._entry_text():
-            self._idle_prompt()
+            self._idle_prompt(grab_focus=False)
 
     def _start_drag(self, event: Any) -> None:
         self._drag["x"] = event.x_root - self.root.winfo_x()
@@ -374,7 +394,8 @@ class SearchBar:
                     self._show_line(shown)
                 if r:
                     self._replace_reply(r)
-                self._idle_prompt()
+                self._idle_prompt(grab_focus=False)
+                self._yield_to_other_windows()
 
             self._ui(_done)
 
