@@ -6,7 +6,9 @@ One line: type, speak, or Telegram. Replies appear in a pane under the bar.
 from __future__ import annotations
 
 import builtins
+import os
 import queue
+import struct
 import sys
 import threading
 from collections.abc import Callable
@@ -23,6 +25,102 @@ _PANE_FG = "#202124"
 _WIDTH = 640
 _BAR_H = 52
 _HIDE_MS = 22000
+_DRAG_PX = 5
+
+
+def _x11_hide_decorations(root: Any) -> bool:
+    """Ask IceWM/X11 for no title bar while keeping the window managed."""
+    if os.name == "nt":
+        return False
+    try:
+        import ctypes
+        import ctypes.util
+    except Exception:
+        return False
+    lib_name = ctypes.util.find_library("X11")
+    if not lib_name:
+        return False
+    try:
+        x11 = ctypes.cdll.LoadLibrary(lib_name)
+    except OSError:
+        return False
+
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    x11.XInternAtom.restype = ctypes.c_ulong
+    x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    x11.XChangeProperty.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_int,
+    ]
+    x11.XFlush.argtypes = [ctypes.c_void_p]
+    x11.XQueryTree.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+        ctypes.POINTER(ctypes.c_uint),
+    ]
+    x11.XFree.argtypes = [ctypes.c_void_p]
+    x11.XDefaultRootWindow.restype = ctypes.c_ulong
+    x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+
+    display = x11.XOpenDisplay(None)
+    if not display:
+        return False
+    try:
+        root.update_idletasks()
+        wid = int(root.winfo_id())
+        # Walk up to the frame IceWM actually decorates.
+        root_win = ctypes.c_ulong()
+        parent = ctypes.c_ulong()
+        children = ctypes.POINTER(ctypes.c_ulong)()
+        nchildren = ctypes.c_uint()
+        current = wid
+        desktop = int(x11.XDefaultRootWindow(display))
+        for _ in range(8):
+            ok = x11.XQueryTree(
+                display,
+                current,
+                ctypes.byref(root_win),
+                ctypes.byref(parent),
+                ctypes.byref(children),
+                ctypes.byref(nchildren),
+            )
+            if children:
+                x11.XFree(children)
+                children = ctypes.POINTER(ctypes.c_ulong)()
+            if not ok or parent.value in {0, desktop}:
+                break
+            current = int(parent.value)
+        atom = x11.XInternAtom(display, b"_MOTIF_WM_HINTS", 0)
+        # flags=DECORATIONS, decorations=0 → no title bar / border chrome
+        payload = struct.pack("5I", 2, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(payload)
+        x11.XChangeProperty(
+            display,
+            current,
+            atom,
+            atom,
+            32,
+            0,  # PropModeReplace
+            buf,
+            5,
+        )
+        x11.XFlush(display)
+        return True
+    except Exception:
+        return False
+    finally:
+        x11.XCloseDisplay(display)
 
 
 class _AskGate:
@@ -69,7 +167,7 @@ class SearchBar:
         self._placeholder_on = True
         self._hide_job: str | None = None
         self._placed = False
-        self._drag = {"x": 0, "y": 0}
+        self._drag = {"x": 0, "y": 0, "active": False, "sx": 0, "sy": 0}
         self._orig_input = builtins.input
         self._orig_stdout = sys.stdout
         self._orig_stderr = sys.stderr
@@ -78,7 +176,7 @@ class SearchBar:
         root = tk.Tk()
         self.root = root
         root.title("PicoSoul")
-        # Normal window: IceWM can raise/lower it, and it can sit behind Brave.
+        root.withdraw()
         try:
             root.wm_attributes("-topmost", False)
         except tk.TclError:
@@ -137,13 +235,39 @@ class SearchBar:
         entry.bind("<FocusOut>", self._on_focus_out)
         entry.bind("<Return>", self._submit)
         entry.bind("<Escape>", self._quit)
-        entry.bind("<ButtonPress-1>", lambda _e: self._clear_placeholder())
         root.bind("<Escape>", self._quit)
-        bar.bind("<ButtonPress-1>", self._start_drag)
-        bar.bind("<B1-Motion>", self._on_drag)
+        for widget in (root, shell, bar, pane, entry):
+            widget.bind("<ButtonPress-1>", self._start_drag, add="+")
+            widget.bind("<B1-Motion>", self._on_drag, add="+")
+            widget.bind("<ButtonRelease-1>", self._end_drag, add="+")
+        pane.bind("<ButtonPress-1>", lambda _e: self._activate(), add="+")
+        bar.bind("<ButtonPress-1>", lambda _e: self._activate(), add="+")
 
         self._place(_BAR_H + 2)
-        root.after(80, lambda: entry.focus_force())
+        self._apply_floating_chrome()
+        root.deiconify()
+        root.after(80, lambda: self._activate())
+
+    def _apply_floating_chrome(self) -> None:
+        """Borderless helper card: no title bar, still a normal stackable window."""
+        if _x11_hide_decorations(self.root):
+            return
+        # Windows / fallback: borderless overlay that can still be lowered.
+        try:
+            self.root.overrideredirect(True)
+        except self._tk.TclError:
+            pass
+        try:
+            self.root.wm_attributes("-topmost", False)
+        except self._tk.TclError:
+            pass
+
+    def _activate(self) -> None:
+        try:
+            self.root.lift()
+            self._entry.focus_set()
+        except self._tk.TclError:
+            pass
 
     def post(self, text: str, source: str) -> None:
         """Show an utterance from voice/Telegram and run it."""
@@ -362,13 +486,30 @@ class SearchBar:
             self._idle_prompt(grab_focus=False)
 
     def _start_drag(self, event: Any) -> None:
+        self._drag["active"] = False
+        self._drag["sx"] = event.x_root
+        self._drag["sy"] = event.y_root
         self._drag["x"] = event.x_root - self.root.winfo_x()
         self._drag["y"] = event.y_root - self.root.winfo_y()
 
     def _on_drag(self, event: Any) -> None:
+        dx = abs(event.x_root - int(self._drag["sx"]))
+        dy = abs(event.y_root - int(self._drag["sy"]))
+        if not self._drag["active"] and dx < _DRAG_PX and dy < _DRAG_PX:
+            return
+        self._drag["active"] = True
         self.root.geometry(
-            f"+{event.x_root - self._drag['x']}+{event.y_root - self._drag['y']}"
+            f"+{event.x_root - int(self._drag['x'])}+{event.y_root - int(self._drag['y'])}"
         )
+
+    def _end_drag(self, event: Any) -> None:
+        dragged = bool(self._drag["active"])
+        self._drag["active"] = False
+        if dragged:
+            return
+        if event.widget is self._entry:
+            self._clear_placeholder()
+            self._activate()
 
     def _quit(self, _event: object | None = None) -> None:
         if self._ask.waiting:
