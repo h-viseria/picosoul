@@ -13,21 +13,6 @@ from osagent.tools.win_ps import run_ps
 def build_tools() -> list[Tool]:
     return [
         Tool(
-            id="app.close",
-            description="Close an application gracefully by process name (e.g. excel, chrome).",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "Process name without .exe"},
-                    "force": {"type": "boolean", "default": False},
-                },
-                "required": ["name"],
-            },
-            confirm=ConfirmLevel.ASK,
-            handler=_app_close,
-            platforms=("windows",),
-        ),
-        Tool(
             id="app.get_status",
             description="Check whether an app process is running / responding.",
             parameters={
@@ -166,8 +151,20 @@ def build_tools() -> list[Tool]:
     ]
 
 
+def close_windows_app(name: str, *, force: bool = False) -> ToolResult:
+    raw = (name or "").strip()
+    try:
+        from osagent.tools.win_launch import normalize_target
+
+        resolved = normalize_target(raw)
+        raw = Path(resolved).stem or raw
+    except Exception:
+        raw = Path(raw).stem or raw
+    return _app_close({"name": raw, "force": force})
+
+
 def _app_close(args: dict) -> ToolResult:
-    name = str(args.get("name") or "").strip().removesuffix(".exe")
+    name = str(args.get("name") or args.get("target") or "").strip().removesuffix(".exe")
     force = bool(args.get("force"))
     if not name:
         return ToolResult(ok=False, message="name required")
