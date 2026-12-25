@@ -200,6 +200,11 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
     if web:
         return web
 
+    # Close apps — same names as open/launch; confirmation happens in the tool
+    app_close = _match_app_close(lower)
+    if app_close:
+        return app_close
+
     # Launch apps — known aliases OR fuzzy name (never websites / on-site phrases)
     from osagent.agent.planner import looks_like_web_request
 
@@ -694,6 +699,36 @@ def _match_web_intent(lower: str, raw: str) -> IntentMatch | None:
     return None
 
 
+def _match_app_close(lower: str) -> IntentMatch | None:
+    m = re.match(
+        r"^(?:close|quit|exit|kill)\s+(?:the\s+)?(.+?)(?:\s+app|\s+application)?\s*$",
+        lower,
+    )
+    if not m:
+        return None
+    target = m.group(1).strip(" .")
+    if not target or target in {
+        "file",
+        "folder",
+        "this",
+        "it",
+        "window",
+        "audio",
+        "voice",
+        "listening",
+        "microphone",
+        "mic",
+    }:
+        return None
+    if target in {"settings", "picosoul settings"}:
+        target = "settings"
+    return IntentMatch(
+        "app.close",
+        {"target": target, "name": target},
+        f"close {target}",
+    )
+
+
 def _match_app_launch(lower: str) -> IntentMatch | None:
     from osagent.tools.web_open import SITE_ALIASES, looks_like_url, resolve_open_target
     from osagent.tools.win_launch import ALIASES
@@ -801,7 +836,7 @@ def _match_find_and_open(lower: str) -> IntentMatch | None:
 
 _ACTION_TALK = re.compile(
     r"\b(i('ll| will)|let me|going to|i am going to|setting|changing|reducing|"
-    r"increasing|launching|opening|running|i can set|i'll set)\b",
+    r"increasing|launching|opening|closing|running|i can set|i'll set)\b",
     re.I,
 )
 
