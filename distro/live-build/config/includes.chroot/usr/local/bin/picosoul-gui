@@ -1,0 +1,46 @@
+#!/bin/sh
+# PicoSoul search-bar UI. First boot (no setup marker) falls back to Advanced xterm.
+export LANG="${LANG:-C.UTF-8}"
+export LC_ALL="${LC_ALL:-C.UTF-8}"
+export PYTHONIOENCODING=utf-8
+export PICOSOUL_STATE_DIR="${PICOSOUL_STATE_DIR:-/var/lib/picosoul}"
+
+_ready() {
+  for f in \
+    /var/lib/picosoul/.session_ready \
+    /var/lib/picosoul/first_run.json \
+    "$HOME/.config/picosoul/.session_ready" \
+    "$HOME/.config/picosoul/first_run.json"
+  do
+    [ -f "$f" ] && return 0
+  done
+  return 1
+}
+
+_advanced() {
+  _term=xterm
+  command -v picosoul-xterm >/dev/null 2>&1 && _term=picosoul-xterm
+  exec env LANG="$LANG" LC_ALL="$LC_ALL" \
+    "$_term" -T "PicoSoul - advanced" -geometry 100x32+80+80 \
+    -bg "#0D47A1" -fg "#FFFFFF" -e picosoul-agent
+}
+
+if ! _ready; then
+  _advanced
+fi
+
+if ! python3 -c "import tkinter" >/dev/null 2>&1; then
+  _advanced
+fi
+
+if ! command -v picosoul-agent >/dev/null 2>&1; then
+  echo "ERROR: picosoul-agent missing" >&2
+  exit 1
+fi
+
+picosoul-agent --gui --skip-first-run "$@"
+rc=$?
+if [ "$rc" -eq 2 ]; then
+  _advanced
+fi
+exit "$rc"
