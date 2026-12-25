@@ -59,12 +59,22 @@ class ToolRegistry:
         tool_id = tool.id
 
         if tool.confirm != ConfirmLevel.NONE and confirm_destructive:
+            target = str(args.get("target") or args.get("name") or "").strip()
+            custom = (tool.confirm_prompt or "").strip()
+            if custom:
+                try:
+                    prompt = custom.format(target=target or tool_id, name=target or tool_id, tool_id=tool_id)
+                except Exception:
+                    prompt = custom
+            elif tool.confirm == ConfirmLevel.DESTRUCTIVE:
+                prompt = f"Confirm destructive action {tool_id}? [y/N] "
+            else:
+                prompt = f"Allow {tool_id}? [Y/n] "
+            answer = ask(prompt).strip().lower()
             if tool.confirm == ConfirmLevel.DESTRUCTIVE:
-                answer = ask(f"Confirm destructive action {tool_id}? [y/N] ").strip().lower()
                 if answer not in {"y", "yes"}:
                     return ToolResult(ok=False, message="Cancelled by user.")
             elif tool.confirm == ConfirmLevel.ASK:
-                answer = ask(f"Allow {tool_id}? [Y/n] ").strip().lower()
                 if answer in {"n", "no"}:
                     return ToolResult(ok=False, message="Cancelled by user.")
 
