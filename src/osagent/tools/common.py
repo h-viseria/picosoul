@@ -412,6 +412,31 @@ def build_tools() -> list[Tool]:
             confirm=ConfirmLevel.NONE,
             handler=_launch_app,
         ),
+        Tool(
+            id="app.close",
+            description=(
+                "Close a running desktop application by the same names as app.launch "
+                "(brave, vlc, writer, libreoffice, …). Asks for confirmation, then "
+                "stops the matching process. Use for 'close brave' / 'quit vlc'."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "App name or alias, same as app.launch target",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Alias of target (Windows process name)",
+                    },
+                    "force": {"type": "boolean", "default": False},
+                },
+            },
+            confirm=ConfirmLevel.DESTRUCTIVE,
+            confirm_prompt="Close {target}? [y/N] ",
+            handler=_close_app,
+        ),
     ]
 
 
@@ -698,6 +723,25 @@ def _web_fetch(args: dict) -> ToolResult:
         except (TypeError, ValueError):
             pass
     return fetch_web(**kwargs)
+
+
+def _close_app(args: dict) -> ToolResult:
+    target = str(args.get("target") or args.get("name") or args.get("app") or "").strip()
+    if not target:
+        return ToolResult(
+            ok=False,
+            message="app.close needs target= (e.g. brave, vlc, writer).",
+        )
+    force = bool(args.get("force"))
+    if platform.system() == "Windows":
+        from osagent.tools.app_extra import close_windows_app
+
+        return close_windows_app(target, force=force)
+    if platform.system() == "Linux":
+        from osagent.tools.linux_launch import close_linux_app
+
+        return close_linux_app(target, force=force)
+    return ToolResult(ok=False, message=f"app.close is not supported on {platform.system()}")
 
 
 def _launch_app(args: dict) -> ToolResult:
