@@ -668,6 +668,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"PicoSoul GUI failed to start ({exc}).", file=sys.stderr)
                     return 1
                 gui_bar.append(bar)
+                agent._confirm_ask = bar._gui_input
                 bar.run()
                 return 0
 
