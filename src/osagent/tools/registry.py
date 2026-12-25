@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from typing import Any
 
 from osagent.platform_info import HostOS
@@ -51,7 +52,7 @@ class ToolRegistry:
         args: dict[str, Any],
         *,
         confirm_destructive: bool,
-        ask: Any = input,
+        ask: Any = None,
     ) -> ToolResult:
         tool = self.get(tool_id)
         if tool is None:
@@ -70,7 +71,13 @@ class ToolRegistry:
                 prompt = f"Confirm destructive action {tool_id}? [y/N] "
             else:
                 prompt = f"Allow {tool_id}? [Y/n] "
-            answer = ask(prompt).strip().lower()
+            # Resolve input at call time so the Tk bar can patch builtins.input.
+            # A default of `ask=input` captured the original stdin reader at import.
+            ask_fn = ask if ask is not None else builtins.input
+            try:
+                answer = str(ask_fn(prompt) or "").strip().lower()
+            except (EOFError, KeyboardInterrupt, OSError):
+                return ToolResult(ok=False, message="Cancelled by user.")
             if tool.confirm == ConfirmLevel.DESTRUCTIVE:
                 if answer not in {"y", "yes"}:
                     return ToolResult(ok=False, message="Cancelled by user.")
