@@ -29,7 +29,7 @@ from typing import Any
 from osagent.config import FirstRunConfig
 from osagent.paths import config_dir, project_root
 from osagent.platform_info import HostOS
-from osagent.tools.linux_exec import package_manager, run_cmd, which
+from osagent.tools.linux_exec import package_manager, root_prefix, run_cmd, which
 
 
 STATE_NAME = "first_run.json"
@@ -942,9 +942,7 @@ def _ensure_desktop_for_bundle(
 
 
 def _apt_prefix() -> list[str]:
-    if hasattr(os, "geteuid") and os.geteuid() != 0 and which("sudo"):
-        return ["sudo", "-n"]
-    return []
+    return root_prefix()
 
 
 def _http_reachable(url: str, *, timeout: int = 8) -> bool:
@@ -1647,6 +1645,36 @@ def uninstall_firefox_app(*, purge: bool = True) -> "ToolResult":
     )
 
 
+def _refresh_picosurf_desktop(prefix: list[str]) -> None:
+    run_cmd(
+        [*prefix, "gtk-update-icon-cache", "-f", "-q", "/usr/share/icons/hicolor"],
+        timeout=60,
+    )
+    run_cmd(
+        [*prefix, "update-desktop-database", "-q", "/usr/share/applications"],
+        timeout=60,
+    )
+
+
+def _picosurf_extract_fallback(deb_path: Path, prefix: list[str]) -> tuple[bool, str]:
+    """Last resort when dpkg cannot open the triggers lock even after repair."""
+    print("  Extracting PicoSurf files without dpkg trigger processing…", flush=True)
+    code, out, err = run_cmd(
+        [*prefix, "dpkg-deb", "-x", str(deb_path.resolve()), "/"],
+        timeout=180,
+        capture=True,
+    )
+    detail = ((err or "") + "\n" + (out or "")).strip()
+    if code != 0:
+        return False, detail[:400] or f"dpkg-deb -x exited {code}"
+    binary = Path("/usr/bin/picosurf")
+    if not binary.is_file():
+        return False, "dpkg-deb extract finished but /usr/bin/picosurf is missing"
+    run_cmd([*prefix, "chmod", "755", str(binary)], timeout=15)
+    _refresh_picosurf_desktop(prefix)
+    return True, "extracted PicoSurf without dpkg triggers"
+
+
 def _install_local_deb(deb_path: Path, *, reinstall: bool = False) -> tuple[bool, str]:
     """Install a local .deb via apt-get (resolves Depends)."""
     if not deb_path.is_file():
@@ -1654,7 +1682,14 @@ def _install_local_deb(deb_path: Path, *, reinstall: bool = False) -> tuple[bool
         print(f"  {msg}")
         return False, msg
     prefix = _apt_prefix()
-    from osagent.apt_retry import apt_env, apt_log_opts, ensure_dpkg_admin, repair_step
+    from osagent.apt_retry import (
+        apt_env,
+        apt_log_opts,
+        dpkg_admin_snapshot,
+        ensure_dpkg_admin,
+        looks_like_triggers_lock,
+        repair_step,
+    )
 
     admin = ensure_dpkg_admin()
     if not admin.ok:
@@ -1687,11 +1722,10 @@ def _install_local_deb(deb_path: Path, *, reinstall: bool = False) -> tuple[bool
 
     print(f"  apt install of .deb failed (exit {code})", flush=True)
     blob = detail.lower()
-    if any(
+    triggers_failed = looks_like_triggers_lock(blob)
+    if triggers_failed or any(
         s in blob
         for s in (
-            "unable to open/create triggers lock",
-            "triggers lock file",
             "dpkg was interrupted",
             "dpkg: error",
         )
@@ -1699,6 +1733,29 @@ def _install_local_deb(deb_path: Path, *, reinstall: bool = False) -> tuple[bool
         repair_step("ensure_dpkg_admin")
         repair_step("dpkg_configure")
         repair_step("apt_fix_broken")
+        retry_cmd = [
+            *prefix,
+            "apt-get",
+            *apt_log_opts(),
+            "install",
+            "-y",
+        ]
+        if reinstall:
+            retry_cmd.append("--reinstall")
+        retry_cmd.extend(["--", str(deb_path.resolve())])
+        code_r, out_r, err_r = run_cmd(
+            retry_cmd,
+            timeout=900,
+            env=apt_env(),
+            capture=True,
+        )
+        detail_r = ((err_r or "") + "\n" + (out_r or "")).strip()
+        if detail_r:
+            print(detail_r[-1500:], flush=True)
+        if code_r == 0:
+            return True, "OK"
+        detail = detail_r or detail
+        triggers_failed = triggers_failed or looks_like_triggers_lock(detail)
 
     # Fallback: dpkg then fix deps
     code2, out2, err2 = run_cmd(
@@ -1709,23 +1766,37 @@ def _install_local_deb(deb_path: Path, *, reinstall: bool = False) -> tuple[bool
     detail2 = ((err2 or "") + "\n" + (out2 or "")).strip()
     if detail2:
         print(detail2[-1500:], flush=True)
-    if code2 != 0:
-        run_cmd(
-            [*prefix, "apt-get", *apt_log_opts(), "-y", "-f", "install"],
-            timeout=600,
-            env=apt_env(),
-            capture=True,
-        )
-        code3, out3, err3 = run_cmd(
-            [*prefix, "dpkg", "-i", "--", str(deb_path.resolve())],
-            timeout=300,
-            capture=True,
-        )
-        if code3 != 0:
-            fail = (err3 or out3 or detail2 or detail or f"dpkg -i exited {code3}")[:500]
-            print(f"  dpkg -i failed: {fail}")
-            return False, fail
-    return True, "OK"
+    if code2 == 0:
+        return True, "OK"
+    run_cmd(
+        [*prefix, "apt-get", *apt_log_opts(), "-y", "-f", "install"],
+        timeout=600,
+        env=apt_env(),
+        capture=True,
+    )
+    code3, out3, err3 = run_cmd(
+        [*prefix, "dpkg", "--force-depends", "-i", "--", str(deb_path.resolve())],
+        timeout=300,
+        capture=True,
+    )
+    detail3 = ((err3 or "") + "\n" + (out3 or "")).strip()
+    if code3 == 0 and _picosurf_bin_present():
+        return True, "OK"
+    fail = (detail3 or detail2 or detail or f"dpkg -i exited {code3}")[:500]
+    triggers_failed = triggers_failed or looks_like_triggers_lock(fail)
+    if triggers_failed:
+        repair_step("ensure_dpkg_admin")
+        ok_x, detail_x = _picosurf_extract_fallback(deb_path, prefix)
+        if ok_x:
+            print(f"  {detail_x}", flush=True)
+            return True, detail_x
+        fail = (detail_x or fail)[:400]
+    snap = dpkg_admin_snapshot()
+    print(f"  dpkg -i failed: {fail}")
+    if snap:
+        print(f"  {snap}", flush=True)
+        fail = f"{fail} | {snap}"
+    return False, fail[:700]
 
 
 def _install_picosurf(
@@ -1749,6 +1820,13 @@ def _install_picosurf(
     if force and _picosurf_bin_present():
         print("  Reinstalling PicoSurf from latest GitHub .deb…", flush=True)
         _stop_picosurf_procs()
+    from osagent.apt_retry import ensure_dpkg_admin
+
+    admin = ensure_dpkg_admin()
+    if not admin.ok:
+        print(f"  {admin.detail}", flush=True)
+        _PICOSURF_LAST_ERROR = admin.detail
+        return None
     if not (
         _http_reachable(PICOSURF_DEB_URL, timeout=12) or _network_ready()
     ):
