@@ -501,7 +501,11 @@ def main(argv: list[str] | None = None) -> int:
                             # Non-interactive: don't block on TTY prompts from Telegram
                             reply = _activate_llm_now(interactive=False)
                         else:
-                            reply = agent.handle_user(text)
+                            agent.remote_session = True
+                            try:
+                                reply = agent.handle_user(text)
+                            finally:
+                                agent.remote_session = False
                 finally:
                     agent._confirm_ask = prev_ask
                 if gui:
