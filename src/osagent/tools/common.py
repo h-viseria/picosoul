@@ -230,7 +230,7 @@ def build_tools() -> list[Tool]:
             description=(
                 "Fetch live web page or search-result text for the LLM to answer from. "
                 "Use for current prices (gold, FX), news, sports scores, 'what is the "
-                "latest…', or any fact that needs the internet. Prefer query= for "
+                "latest…', comparisons, research, or any fact that needs the internet. Prefer query= for "
                 "lookups; use url= when a specific page is known. "
                 "NEVER use linux.shell.run with curl/wget/grep for this."
             ),
