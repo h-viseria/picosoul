@@ -236,5 +236,22 @@ if [ -f "$LOCAL" ] && command -v sha256sum >/dev/null 2>&1; then
   payload_sha "$LOCAL" >"$STAMP" 2>/dev/null || true
 fi
 
+# dpkg needs a regular triggers/Lock file; live overlays sometimes lose it.
+if command -v sudo >/dev/null 2>&1; then
+  sudo -n bash -lc '
+    if [ -e /var/lib/dpkg/triggers ] && [ ! -d /var/lib/dpkg/triggers ]; then
+      mv /var/lib/dpkg/triggers /var/lib/dpkg/triggers.picosoul-bad
+    fi
+    mkdir -p /var/lib/dpkg/info /var/lib/dpkg/updates /var/lib/dpkg/triggers \
+      /var/lib/dpkg/parts /var/lib/dpkg/alternatives
+    if [ -e /var/lib/dpkg/triggers/Lock ] && [ ! -f /var/lib/dpkg/triggers/Lock ]; then
+      rm -rf /var/lib/dpkg/triggers/Lock
+    fi
+    touch /var/lib/dpkg/triggers/Lock /var/lib/dpkg/triggers/Unincorp
+    chmod 755 /var/lib/dpkg/triggers
+    chmod 600 /var/lib/dpkg/triggers/Lock
+  ' >/dev/null 2>&1 || true
+fi
+
 log "payload ready (version $(cat "$AGENT_ROOT/VERSION" 2>/dev/null || echo unknown))"
 exit 0
