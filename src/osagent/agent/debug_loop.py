@@ -79,6 +79,17 @@ def classify_error(text: str, *, diagnosis: list[str] | None = None) -> str:
     if any(
         s in blob
         for s in (
+            "unable to open/create triggers lock",
+            "triggers lock file",
+            "triggers database lock",
+            "dpkg_triggers_missing",
+            "dpkg_triggers_unwritable",
+        )
+    ):
+        return "dpkg_admin"
+    if any(
+        s in blob
+        for s in (
             "could not get lock",
             "unable to acquire the dpkg frontend lock",
             "is another process using it",
@@ -199,6 +210,11 @@ def apply_repair(repair_id: str) -> DebugStep:
 
             att = repair_step("apt_clean")
             return DebugStep(0, repair_id, att.ok, att.detail, "low_space")
+        if repair_id == "ensure_dpkg_admin":
+            from osagent.apt_retry import repair_step
+
+            att = repair_step("ensure_dpkg_admin")
+            return DebugStep(0, repair_id, att.ok, att.detail, "dpkg_admin")
         if repair_id == "dpkg_configure":
             from osagent.apt_retry import repair_step
 
@@ -272,6 +288,12 @@ _DEFAULT_REPAIRS: dict[str, list[str]] = {
         "dpkg_configure",
         "apt_update",
     ],
+    "dpkg_admin": [
+        "ensure_dpkg_admin",
+        "wait_locks",
+        "dpkg_configure",
+        "apt_fix_broken",
+    ],
     "corrupt_lists": [
         "ensure_apt_sources",  # drop *-updates first
         "fix_corrupt_apt_lists",
@@ -295,6 +317,7 @@ _DEFAULT_REPAIRS: dict[str, list[str]] = {
     "missing_package": ["ensure_apt_sources", "apt_update", "fix_stale_apt_logs"],
     "unknown": [
         "ensure_apt_sources",
+        "ensure_dpkg_admin",
         "fix_stale_apt_logs",
         "dpkg_configure",
         "apt_fix_broken",
