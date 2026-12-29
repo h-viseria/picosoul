@@ -41,6 +41,14 @@ def match_intent(text: str, host: HostOS | None = None) -> IntentMatch | None:
     if web_fact:
         return web_fact
 
+    if linux:
+        research = _match_web_research(raw, lower)
+        if research:
+            from osagent.tools.picosurf_research import research_binary
+
+            if research_binary():
+                return research
+
     # --- Linux sysadmin shortcuts (WSL / Debian / antiX) ---
     if linux:
         linux_hit = _match_linux_sysadmin(lower, raw=raw)
@@ -467,6 +475,46 @@ def _match_live_web_fact(raw: str, lower: str) -> IntentMatch | None:
             {"query": raw.strip()},
             "live rate/price",
         )
+    return None
+
+
+_LOCAL_TOPIC = re.compile(
+    r"\b(files?|folders?|director(?:y|ies)|documents?|pdfs?|logs?|this\s+(?:pc|computer|machine|system)|"
+    r"my\s+(?:pc|computer|system|disk|cpu|ram|memory|battery)|installed|processes|packages?|"
+    r"picosoul|pico\s*-?\s*surf|deep\s+agent)\b|https?://|~/|/[a-z0-9_.-]+/",
+    re.I,
+)
+
+_RESEARCH_PATTERNS = (
+    # "research solar panels", "do some research on …", "can you research …"
+    r"^(?:(?:please|pls|can\s+you|could\s+you|help\s+me)\s+)*"
+    r"(?:(?:do|run|make)\s+(?:a\s+|some\s+|an?\s+)?)?research\s+(?:on\s+|about\s+|into\s+|for\s+)?\S+",
+    # news
+    r"\b(?:summari[sz]e|summary|tell|give|show|get|what(?:'s|\s+is|\s+are)?|whats|latest|today'?s?|"
+    r"top|breaking|current|any|catch\s+me\s+up)\b.*\b(?:news|headlines)\b",
+    r"\b(?:news|headlines)\b.*\b(?:today|now|summary|update|latest)\b",
+    # comparisons and prices
+    r"\bcompare\b.*\b(?:prices?|costs?|rates?|deals?|plans?|reviews?)\b",
+    r"\b(?:price|cost)\s+comparison\b",
+    r"^(?:(?:please|pls|can\s+you|could\s+you|help\s+me)\s+)*compare\s+\S+.*\s(?:and|vs\.?|versus|with|to|or)\s+\S+",
+    r"\b(?:cheapest|best\s+price|lowest\s+price|best\s+deals?)\b",
+    r"\b(?:what(?:'s|\s+is|\s+are)?|whats|how\s+much|check|find)\b.*\bprices?\s+(?:of|for)\b",
+    r"\bhow\s+much\s+(?:does|do|is|are)\b.*\bcost\b",
+    # recommendations and reviews
+    r"\b(?:find|what(?:'s|\s+is|\s+are)?|whats|which\s+is|recommend)\s+(?:me\s+)?(?:the\s+)?(?:best|top\s+\d+)\b",
+    r"\b(?:reviews?|ratings?)\s+(?:of|for|on)\b",
+)
+
+
+def _match_web_research(raw: str, lower: str) -> IntentMatch | None:
+    """News, comparisons and research requests that belong on the open web."""
+    text = lower.strip()
+    if len(text.split()) < 2 or _LOCAL_TOPIC.search(text):
+        return None
+    if re.match(r"^(?:open|go\s+to|goto|visit|browse|navigate|install|uninstall|remove|close|kill|launch)\b", text):
+        return None
+    if any(re.search(pattern, text) for pattern in _RESEARCH_PATTERNS):
+        return IntentMatch("web.fetch", {"query": raw.strip()}, "web research")
     return None
 
 
