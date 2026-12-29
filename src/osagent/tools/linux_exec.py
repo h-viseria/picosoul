@@ -18,6 +18,23 @@ def which(*names: str) -> str | None:
     return None
 
 
+def sudo_bin() -> str | None:
+    """Absolute sudo when present so GUI PATH cannot hide it."""
+    if os.path.isfile("/usr/bin/sudo"):
+        return "/usr/bin/sudo"
+    return which("sudo")
+
+
+def root_prefix() -> list[str]:
+    """`sudo -n` unless this process is already root. Empty if sudo is missing."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return []
+    sudo = sudo_bin()
+    if sudo:
+        return [sudo, "-n"]
+    return []
+
+
 def is_wsl() -> bool:
     """True only inside Windows Subsystem for Linux — not bare-metal PicoSoul."""
     if os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"):
