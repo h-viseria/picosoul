@@ -60,6 +60,10 @@ def acquire_agent_lock() -> bool:
     return True
 
 
+def owns_agent_lock() -> bool:
+    return _held is not None
+
+
 def release_agent_lock() -> None:
     global _held
     path = _held or lock_path()
