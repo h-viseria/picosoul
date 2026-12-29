@@ -86,7 +86,7 @@ _ROUTING_WINDOWS = """Routing hints (Windows):
 
 _ROUTING_LINUX = """Routing hints (Linux / Debian live / PicoSoul — never windows.* tools):
 - Prefer catalog/intents over LLM for everyday admin (disk, packages, services, firewall, mounts, docker, health).
-- live facts / prices (gold, FX) / news / "what is the current…" → web.fetch {{"query":"…"}}. NEVER linux.shell.run curl/wget/grep for this.
+- live facts / prices (gold, FX) / news / comparisons / research / "what is the current…" → web.fetch {{"query":"…"}}. NEVER linux.shell.run curl/wget/grep for this.
 - open website in browser → web.open; open search page for user to read → web.search
 - system info / about this PC / hardware / my specs → linux.system.hardware_report (CPU, RAM, GPU, disks)
 - OS/kernel only → linux.system.info; uptime / disk / memory → linux.system.uptime / linux.disk.free / linux.memory.status
@@ -175,6 +175,8 @@ class Agent:
         self._pending_pkg_op: str = "install"  # install | remove
         # Optional confirm callback (Telegram / non-TTY channels)
         self._confirm_ask: Any = None
+        # True while answering a remote (Telegram) user who cannot see the desktop
+        self.remote_session = False
 
     def _resolve_platform_tool(self, tool_id: str) -> str | None:
         """Map windows.* ↔ linux.* when the peer tool exists on this host."""
@@ -529,6 +531,8 @@ class Agent:
         """Always ask the LLM to answer from web.fetch text."""
         if name not in _SYNTH_FROM_TOOL or not tr.ok:
             return None
+        if isinstance(tr.data, dict) and tr.data.get("picosurf_research"):
+            return None
         body = (tr.message or "")[:8000]
         self.messages.append(
             ChatMessage(
@@ -568,6 +572,48 @@ class Agent:
         self.messages.append(ChatMessage(role="assistant", content=reply))
         return reply
 
+    def _prepare_llm_for_research(self) -> str | None:
+        """Make sure PicoSurf can reach this agent's LLM. Returns an error or None."""
+        from osagent.providers.deferred import DeferredLLMProvider
+        from osagent.providers.local_llama import LocalLlamaProvider
+
+        provider = self.provider
+        if isinstance(provider, DeferredLLMProvider):
+            if not provider.try_activate() or provider.inner is None:
+                return "The AI model is not set up. Open LLM setup or type 'setup llm'."
+            provider = provider.inner
+        if isinstance(provider, LocalLlamaProvider):
+            try:
+                provider.ensure_server()
+            except Exception as exc:  # noqa: BLE001
+                return f"Could not start the local AI model: {exc}"
+        return None
+
+    def _run_tool(self, name: str, args: dict[str, Any], run_kwargs: dict[str, Any]) -> Any:
+        if name == "web.fetch" and not self.remote_session and self._host() == HostOS.LINUX:
+            handed_off = self._research_in_picosurf(args)
+            if handed_off is not None:
+                return handed_off
+        return self.tools.run(name, args, **run_kwargs)
+
+    def _research_in_picosurf(self, args: dict[str, Any]) -> Any:
+        from osagent.agent_lock import owns_agent_lock
+        from osagent.tools.base import ToolResult
+        from osagent.tools.picosurf_research import open_research, research_binary, research_query
+
+        query = research_query(args)
+        # PicoSurf only talks to the interactive agent that holds the lock.
+        if not query or not owns_agent_lock():
+            return None
+        binary = research_binary()
+        if not binary:
+            return None
+        error = self._prepare_llm_for_research()
+        if error:
+            return ToolResult(ok=False, message=error)
+        result = open_research(binary, query)
+        return result if result.ok else None
+
     def _execute_tool(
         self,
         name: str,
@@ -581,7 +627,7 @@ class Agent:
         }
         if self._confirm_ask is not None:
             run_kwargs["ask"] = self._confirm_ask
-        tr = self.tools.run(name, args, **run_kwargs)
+        tr = self._run_tool(name, args, run_kwargs)
         if name in {"linux.packages.install", "linux.packages.remove"}:
             self._note_package_outcome(name, args, tr)
             # Stream debug progress into transcript when present
@@ -658,6 +704,7 @@ class Agent:
         any_ok = False
         last_fail = ""
         fetch_ok: Any = None
+        researched = False
         for call in result.tool_calls:
             fn = call.get("function") or {}
             name = fn.get("name") or call.get("name") or ""
@@ -675,14 +722,18 @@ class Agent:
             }
             if self._confirm_ask is not None:
                 run_kwargs["ask"] = self._confirm_ask
-            tr = self.tools.run(resolved, args, **run_kwargs)
+            if researched and resolved == "web.fetch":
+                continue
+            tr = self._run_tool(resolved, args, run_kwargs)
+            if (tr.data or {}).get("picosurf_research"):
+                researched = True
             if resolved in {"linux.packages.install", "linux.packages.remove"}:
                 self._note_package_outcome(resolved, args, tr)
             if tr.ok:
                 any_ok = True
                 if self._learn_utterance:
                     self._maybe_learn(resolved, args, ok=True)
-                if resolved in _SYNTH_FROM_TOOL:
+                if resolved in _SYNTH_FROM_TOOL and not (tr.data or {}).get("picosurf_research"):
                     fetch_ok = tr
             else:
                 last_fail = tr.message
