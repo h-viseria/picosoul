@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from osagent.tools.linux_exec import package_manager, run_cmd, which
+from osagent.tools.linux_exec import package_manager, root_prefix, run_cmd, which
 
 _SAFE_PKG = re.compile(r"^[a-z0-9][a-z0-9.+_-]*$", re.I)
 
@@ -101,9 +101,7 @@ class InstallReport:
 
 
 def _apt_prefix() -> list[str]:
-    if hasattr(os, "geteuid") and os.geteuid() != 0 and which("sudo"):
-        return ["sudo", "-n"]
-    return []
+    return root_prefix()
 
 
 def apt_prefix() -> list[str]:
@@ -492,9 +490,12 @@ def diagnose() -> list[str]:
         notes.append(f"corrupt_apt_lists: {corrupt}")
 
     triggers = Path("/var/lib/dpkg/triggers")
+    lock = Path("/var/lib/dpkg/triggers/Lock")
     try:
         if not triggers.is_dir():
             notes.append("DPKG_TRIGGERS_MISSING /var/lib/dpkg/triggers")
+        elif lock.exists() and not lock.is_file():
+            notes.append("DPKG_TRIGGERS_LOCK_NOT_FILE /var/lib/dpkg/triggers/Lock")
     except OSError as exc:
         notes.append(f"dpkg_triggers_check: {exc}")
 
@@ -886,47 +887,118 @@ def apt_update_healthy(*, force_lists_reset: bool = False) -> InstallAttempt:
     )
 
 
-def ensure_dpkg_admin() -> InstallAttempt:
-    """Make sure dpkg can create /var/lib/dpkg/triggers/Lock (needs root + writable /var)."""
-    prefix = _apt_prefix()
-    if prefix:
-        code, out, err = _run([*prefix, "true"], timeout=15)
-        if code != 0:
-            detail = ((err or out) or "sudo -n failed").strip()
-            return InstallAttempt(
-                0,
-                "ensure_dpkg_admin",
-                False,
-                "passwordless sudo is required for apt/dpkg: " + detail[:240],
-            )
-    dirs = (
-        "/var/lib/dpkg",
-        "/var/lib/dpkg/info",
-        "/var/lib/dpkg/updates",
-        "/var/lib/dpkg/triggers",
-        "/var/lib/dpkg/parts",
+def looks_like_triggers_lock(text: str) -> bool:
+    t = (text or "").lower()
+    return any(
+        s in t
+        for s in (
+            "unable to open/create triggers lock",
+            "triggers lock file",
+            "triggers database lock",
+            "dpkg_triggers_missing",
+            "dpkg_triggers_lock_not_file",
+            "dpkg_triggers_unwritable",
+        )
     )
-    code, out, err = _run([*prefix, "mkdir", "-p", *dirs], timeout=20)
-    if code != 0:
+
+
+def apt_root_ready() -> InstallAttempt:
+    """Refuse apt/dpkg unless this process is root or passwordless sudo works."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return InstallAttempt(0, "apt_root", True, "root")
+    prefix = _apt_prefix()
+    if not prefix:
+        return InstallAttempt(
+            0,
+            "apt_root",
+            False,
+            "sudo is required for apt/dpkg (live user is not root)",
+        )
+    code, out, err = _run([*prefix, "id", "-u"], timeout=15)
+    uid = (out or "").strip()
+    if code != 0 or uid != "0":
+        detail = ((err or out) or "sudo -n failed").strip()
+        return InstallAttempt(
+            0,
+            "apt_root",
+            False,
+            "passwordless sudo is required for apt/dpkg: " + detail[:240],
+        )
+    return InstallAttempt(0, "apt_root", True, "sudo root")
+
+
+def dpkg_admin_snapshot() -> str:
+    """Short root listing of the dpkg triggers lock, for install errors."""
+    prefix = _apt_prefix()
+    code, out, err = _run(
+        [
+            *prefix,
+            "bash",
+            "-lc",
+            "id -u; ls -ld /var/lib/dpkg /var/lib/dpkg/triggers "
+            "/var/lib/dpkg/triggers/Lock 2>&1; "
+            "stat -c '%F %a %U:%G %n' /var/lib/dpkg/triggers "
+            "/var/lib/dpkg/triggers/Lock 2>&1",
+        ],
+        timeout=15,
+    )
+    blob = ((out or "") + "\n" + (err or "")).strip()
+    if code != 0 and not blob:
+        return "dpkg admin snapshot unavailable"
+    return blob[:400]
+
+
+_DPKG_ADMIN_REPAIR = r"""
+set -e
+if [ "$(id -u)" != 0 ]; then
+  echo "not root uid=$(id -u)" >&2
+  exit 1
+fi
+if [ -e /var/lib/dpkg/triggers ] && [ ! -d /var/lib/dpkg/triggers ]; then
+  mv /var/lib/dpkg/triggers /var/lib/dpkg/triggers.picosoul-bad
+fi
+mkdir -p /var/lib/dpkg/info /var/lib/dpkg/updates /var/lib/dpkg/triggers \
+  /var/lib/dpkg/parts /var/lib/dpkg/alternatives
+chown root:root /var/lib/dpkg /var/lib/dpkg/triggers 2>/dev/null || true
+chmod 755 /var/lib/dpkg /var/lib/dpkg/triggers
+if [ -e /var/lib/dpkg/triggers/Lock ] && [ ! -f /var/lib/dpkg/triggers/Lock ]; then
+  rm -rf /var/lib/dpkg/triggers/Lock
+fi
+if command -v chattr >/dev/null 2>&1; then
+  chattr -i /var/lib/dpkg/triggers/Lock 2>/dev/null || true
+fi
+touch /var/lib/dpkg/triggers/Lock /var/lib/dpkg/triggers/Unincorp
+chown root:root /var/lib/dpkg/triggers/Lock /var/lib/dpkg/triggers/Unincorp 2>/dev/null || true
+chmod 600 /var/lib/dpkg/triggers/Lock
+# Same open mode dpkg uses for the triggers lock
+exec 9<>/var/lib/dpkg/triggers/Lock
+exec 9>&-
+echo dpkg_admin_ok
+"""
+
+
+def ensure_dpkg_admin() -> InstallAttempt:
+    """Make /var/lib/dpkg/triggers/Lock a root-writable regular file."""
+    ready = apt_root_ready()
+    if not ready.ok:
+        return InstallAttempt(0, "ensure_dpkg_admin", False, ready.detail)
+    prefix = _apt_prefix()
+    code, out, err = _run(
+        [*prefix, "bash", "-lc", _DPKG_ADMIN_REPAIR],
+        timeout=30,
+    )
+    detail = ((out or "") + "\n" + (err or "")).strip()
+    if code != 0 or "dpkg_admin_ok" not in (out or ""):
+        snap = dpkg_admin_snapshot()
         return InstallAttempt(
             0,
             "ensure_dpkg_admin",
             False,
-            "cannot create dpkg admin dirs: " + ((err or out) or "")[:240],
+            "cannot prepare dpkg triggers lock: "
+            + (detail or f"exit {code}")[:240]
+            + (f" | {snap}" if snap else ""),
         )
-    probe = "/var/lib/dpkg/triggers/.picosoul-write-probe"
-    code, out, err = _run([*prefix, "touch", probe], timeout=15)
-    _run([*prefix, "rm", "-f", probe], timeout=10)
-    if code != 0:
-        return InstallAttempt(
-            0,
-            "ensure_dpkg_admin",
-            False,
-            "dpkg triggers dir is not writable: " + ((err or out) or "")[:240],
-        )
-    unincorp = "/var/lib/dpkg/triggers/Unincorp"
-    _run([*prefix, "touch", unincorp], timeout=10)
-    return InstallAttempt(0, "ensure_dpkg_admin", True, "dpkg admin dirs writable")
+    return InstallAttempt(0, "ensure_dpkg_admin", True, "dpkg triggers lock ready")
 
 
 def repair_step(step: str) -> InstallAttempt:
@@ -1090,6 +1162,10 @@ def install_packages(
     except OSError as exc:
         att_admin = InstallAttempt(0, "ensure_dpkg_admin", False, f"OSError: {exc}")
     attempts.append(att_admin)
+    if not att_admin.ok:
+        report.attempts = attempts
+        report.message = att_admin.detail or "dpkg admin directory is not usable"
+        return report
 
     if update_first:
         if live:
