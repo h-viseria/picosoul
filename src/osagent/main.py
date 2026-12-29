@@ -148,6 +148,12 @@ def main(argv: list[str] | None = None) -> int:
             _repair_linux_browser_env()
         except Exception:
             pass
+        try:
+            from osagent.apt_retry import ensure_dpkg_admin
+
+            ensure_dpkg_admin()
+        except Exception:
+            pass
 
     if args.list_tools:
         print(f"Platform: {host.value}")
