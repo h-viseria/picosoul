@@ -1647,53 +1647,85 @@ def uninstall_firefox_app(*, purge: bool = True) -> "ToolResult":
     )
 
 
-def _install_local_deb(deb_path: Path) -> bool:
+def _install_local_deb(deb_path: Path, *, reinstall: bool = False) -> tuple[bool, str]:
     """Install a local .deb via apt-get (resolves Depends)."""
     if not deb_path.is_file():
-        print(f"  Deb not found: {deb_path}")
-        return False
+        msg = f"Deb not found: {deb_path}"
+        print(f"  {msg}")
+        return False, msg
     prefix = _apt_prefix()
-    from osagent.apt_retry import apt_env, apt_log_opts
+    from osagent.apt_retry import apt_env, apt_log_opts, ensure_dpkg_admin, repair_step
+
+    admin = ensure_dpkg_admin()
+    if not admin.ok:
+        print(f"  {admin.detail}", flush=True)
+        return False, admin.detail
+
+    apt_cmd = [
+        *prefix,
+        "apt-get",
+        *apt_log_opts(),
+        "install",
+        "-y",
+    ]
+    if reinstall:
+        apt_cmd.append("--reinstall")
+    apt_cmd.extend(["--", str(deb_path.resolve())])
 
     print(f"  apt-get install {deb_path.name}…", flush=True)
     code, out, err = run_cmd(
-        [
-            *prefix,
-            "apt-get",
-            *apt_log_opts(),
-            "install",
-            "-y",
-            "--",
-            str(deb_path.resolve()),
-        ],
+        apt_cmd,
         timeout=900,
         env=apt_env(),
-        capture=False,
+        capture=True,
     )
-    if code != 0:
-        print(f"  apt install of .deb failed (exit {code})", flush=True)
-        # Fallback: dpkg then fix deps
-        code2, out2, err2 = run_cmd(
+    detail = ((err or "") + "\n" + (out or "")).strip()
+    if detail:
+        print(detail[-2500:], flush=True)
+    if code == 0:
+        return True, "OK"
+
+    print(f"  apt install of .deb failed (exit {code})", flush=True)
+    blob = detail.lower()
+    if any(
+        s in blob
+        for s in (
+            "unable to open/create triggers lock",
+            "triggers lock file",
+            "dpkg was interrupted",
+            "dpkg: error",
+        )
+    ):
+        repair_step("ensure_dpkg_admin")
+        repair_step("dpkg_configure")
+        repair_step("apt_fix_broken")
+
+    # Fallback: dpkg then fix deps
+    code2, out2, err2 = run_cmd(
+        [*prefix, "dpkg", "-i", "--", str(deb_path.resolve())],
+        timeout=300,
+        capture=True,
+    )
+    detail2 = ((err2 or "") + "\n" + (out2 or "")).strip()
+    if detail2:
+        print(detail2[-1500:], flush=True)
+    if code2 != 0:
+        run_cmd(
+            [*prefix, "apt-get", *apt_log_opts(), "-y", "-f", "install"],
+            timeout=600,
+            env=apt_env(),
+            capture=True,
+        )
+        code3, out3, err3 = run_cmd(
             [*prefix, "dpkg", "-i", "--", str(deb_path.resolve())],
             timeout=300,
-            capture=False,
+            capture=True,
         )
-        if code2 != 0:
-            run_cmd(
-                [*prefix, "apt-get", *apt_log_opts(), "-y", "-f", "install"],
-                timeout=600,
-                env=apt_env(),
-                capture=False,
-            )
-            code3, _, _ = run_cmd(
-                [*prefix, "dpkg", "-i", "--", str(deb_path.resolve())],
-                timeout=300,
-                capture=False,
-            )
-            if code3 != 0:
-                print(f"  dpkg -i failed: {(err2 or out2 or err or out)[:400]}")
-                return False
-    return True
+        if code3 != 0:
+            fail = (err3 or out3 or detail2 or detail or f"dpkg -i exited {code3}")[:500]
+            print(f"  dpkg -i failed: {fail}")
+            return False, fail
+    return True, "OK"
 
 
 def _install_picosurf(
@@ -1791,8 +1823,9 @@ def _install_picosurf(
         _PICOSURF_LAST_ERROR = f"PicoSurf .deb download failed: {(err or out or '')[:300]}"
         return None
 
-    if not _install_local_deb(deb):
-        _PICOSURF_LAST_ERROR = "dpkg/apt install of PicoSurf .deb failed"
+    ok_deb, deb_detail = _install_local_deb(deb, reinstall=force)
+    if not ok_deb:
+        _PICOSURF_LAST_ERROR = deb_detail or "dpkg/apt install of PicoSurf .deb failed"
         return None
     hit = which("picosurf")
     if not hit:
