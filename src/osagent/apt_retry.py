@@ -491,6 +491,13 @@ def diagnose() -> list[str]:
     if corrupt:
         notes.append(f"corrupt_apt_lists: {corrupt}")
 
+    triggers = Path("/var/lib/dpkg/triggers")
+    try:
+        if not triggers.is_dir():
+            notes.append("DPKG_TRIGGERS_MISSING /var/lib/dpkg/triggers")
+    except OSError as exc:
+        notes.append(f"dpkg_triggers_check: {exc}")
+
     for lock in (
         "/var/lib/dpkg/lock-frontend",
         "/var/lib/dpkg/lock",
@@ -879,6 +886,49 @@ def apt_update_healthy(*, force_lists_reset: bool = False) -> InstallAttempt:
     )
 
 
+def ensure_dpkg_admin() -> InstallAttempt:
+    """Make sure dpkg can create /var/lib/dpkg/triggers/Lock (needs root + writable /var)."""
+    prefix = _apt_prefix()
+    if prefix:
+        code, out, err = _run([*prefix, "true"], timeout=15)
+        if code != 0:
+            detail = ((err or out) or "sudo -n failed").strip()
+            return InstallAttempt(
+                0,
+                "ensure_dpkg_admin",
+                False,
+                "passwordless sudo is required for apt/dpkg: " + detail[:240],
+            )
+    dirs = (
+        "/var/lib/dpkg",
+        "/var/lib/dpkg/info",
+        "/var/lib/dpkg/updates",
+        "/var/lib/dpkg/triggers",
+        "/var/lib/dpkg/parts",
+    )
+    code, out, err = _run([*prefix, "mkdir", "-p", *dirs], timeout=20)
+    if code != 0:
+        return InstallAttempt(
+            0,
+            "ensure_dpkg_admin",
+            False,
+            "cannot create dpkg admin dirs: " + ((err or out) or "")[:240],
+        )
+    probe = "/var/lib/dpkg/triggers/.picosoul-write-probe"
+    code, out, err = _run([*prefix, "touch", probe], timeout=15)
+    _run([*prefix, "rm", "-f", probe], timeout=10)
+    if code != 0:
+        return InstallAttempt(
+            0,
+            "ensure_dpkg_admin",
+            False,
+            "dpkg triggers dir is not writable: " + ((err or out) or "")[:240],
+        )
+    unincorp = "/var/lib/dpkg/triggers/Unincorp"
+    _run([*prefix, "touch", unincorp], timeout=10)
+    return InstallAttempt(0, "ensure_dpkg_admin", True, "dpkg admin dirs writable")
+
+
 def repair_step(step: str) -> InstallAttempt:
     prefix = _apt_prefix()
     try:
@@ -920,6 +970,10 @@ def repair_step(step: str) -> InstallAttempt:
             return InstallAttempt(
                 0, step, True, "cleared: " + (", ".join(removed) if removed else "none")
             )
+        if step == "ensure_dpkg_admin":
+            att = ensure_dpkg_admin()
+            att.n = 0
+            return att
         if step == "dpkg_configure":
             c, out, err = _run(
                 [*prefix, "dpkg", *_dpkg_log_args(), "--configure", "-a"],
@@ -1031,6 +1085,11 @@ def install_packages(
     except OSError as exc:
         att0 = InstallAttempt(0, "fix_stale_apt_logs", False, f"OSError: {exc}")
     attempts.append(att0)
+    try:
+        att_admin = ensure_dpkg_admin()
+    except OSError as exc:
+        att_admin = InstallAttempt(0, "ensure_dpkg_admin", False, f"OSError: {exc}")
+    attempts.append(att_admin)
 
     if update_first:
         if live:
