@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from osagent.tools.linux_exec import run_cmd, which
+from osagent.tools.linux_exec import root_prefix, run_cmd
 
 RetryFn = Callable[[], tuple[bool, str, dict[str, Any]]]
 # retry_fn returns (ok, message, data)
@@ -83,7 +83,9 @@ def classify_error(text: str, *, diagnosis: list[str] | None = None) -> str:
             "triggers lock file",
             "triggers database lock",
             "dpkg_triggers_missing",
+            "dpkg_triggers_lock_not_file",
             "dpkg_triggers_unwritable",
+            "cannot prepare dpkg triggers lock",
         )
     ):
         return "dpkg_admin"
@@ -159,11 +161,7 @@ def classify_error(text: str, *, diagnosis: list[str] | None = None) -> str:
 
 
 def _apt_prefix() -> list[str]:
-    import os
-
-    if hasattr(os, "geteuid") and os.geteuid() != 0 and which("sudo"):
-        return ["sudo", "-n"]
-    return []
+    return root_prefix()
 
 
 def _run(argv: list[str], *, timeout: int = 300) -> tuple[int, str, str]:
